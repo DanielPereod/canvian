@@ -188,7 +188,7 @@ export const EN_TASKS: Record<string, string> = {
   'Añadir etiqueta': 'Add tag',
   Subtareas: 'Subtasks',
   '+ subtarea': '+ subtask',
-  '+ nota': '+ note',
+  'Añadir nota': 'Add note',
   'y {n} más': 'and {n} more',
   'Añadir una nota': 'Add a note',
   'Un apunte bajo la tarea, sin casilla: no cuenta como tarea': 'A note under the task, without a checkbox: it is not counted as a task',
