@@ -7,7 +7,7 @@ import { dateFmt, daysUntil, dueLabel, localToday } from './dates';
 import { t } from '../i18n';
 import { actionFor, keyParts, matches, keysBlocked, useKeymap, type ActionId } from '../keys';
 import { mergeTags } from './tags';
-import { listedTasks, spans, type Task, type TaskChange } from './tasks';
+import { listedTasks, spans, type Task, type TaskChange, type TaskNote } from './tasks';
 import { repeatLabel } from './repeat';
 import { SectionPicker, type SectionOption } from './SectionPicker';
 import { Resizer, useSideWidth } from './Resizer';
@@ -151,6 +151,8 @@ type Props = {
   onChange: (task: Task, change: TaskChange) => void;
   /** Apunta una tarea en la nota `noteId` (o en «Tareas»), o como subtarea de `under`. */
   onAdd: (source: string, noteId: string | null, extra?: TaskWhen, under?: Task) => void;
+  /** Cambia la i-ésima nota suelta de la tarea (vacía, la quita) o, con i null, añade una al final. */
+  onNote: (task: Task, i: number | null, source: string) => void;
   /** Notas en las que puede ir una tarea, con su ruta. */
   sections: SectionOption[];
   onMoveTask: (task: Task, noteId: string) => void;
@@ -272,10 +274,16 @@ export function TasksView(p: Props) {
   const groups = useMemo(() => {
     const nest = (items: Task[], sort: (a: Task, b: Task) => number) => {
       const here = new Set(items.map((r) => r.id));
-      const out: { task: Task; depth: number }[] = [];
+      // Las notas sueltas de una tarea van en su sitio, entre sus subtareas:
+      // detrás de la fila que haya justo antes (la tarea o su última subtarea a la vista).
+      const out: { task: Task; depth: number; notes: { note: TaskNote; depth: number; of: Task }[] }[] = [];
       const put = (r: Task, depth: number) => {
-        out.push({ task: r, depth });
-        for (const k of r.kids) if (here.has(k)) put(taskById.get(k)!, depth + 1);
+        out.push({ task: r, depth, notes: [] });
+        r.kids.forEach((k, i) => {
+          for (const note of r.notes) if (note.at === i) out[out.length - 1].notes.push({ note, depth: depth + 1 + note.depth, of: r });
+          if (here.has(k)) put(taskById.get(k)!, depth + 1);
+        });
+        for (const note of r.notes) if (note.at >= r.kids.length) out[out.length - 1].notes.push({ note, depth: depth + 1 + note.depth, of: r });
       };
       for (const r of [...items].sort(sort)) if (!r.parentId || !here.has(r.parentId)) put(r, 0);
       return out;
@@ -790,6 +798,16 @@ export function TasksView(p: Props) {
                           <span className="tv-card-title">{titleOf(r)}</span>
                           {r.kids.length > 0 && <span className="tv-kids">{`${kidsDone(r)}/${r.kids.length}`}</span>}
                         </div>
+                        {r.notes.length > 0 && (
+                          <ul className="tv-card-notes">
+                            {r.notes.slice(0, 3).map((n, j) => (
+                              <li key={j} style={n.depth ? ({ '--depth': n.depth } as CSSProperties) : undefined}>
+                                {n.text}
+                              </li>
+                            ))}
+                            {r.notes.length > 3 && <li className="is-more">{t('y {n} más', { n: r.notes.length - 3 })}</li>}
+                          </ul>
+                        )}
                         {(where || r.dueAt || r.tags.length > 0) && (
                           <div className="tv-card-meta">
                             {r.repeat && r.status !== 'done' && <Recur rule={r.repeat} />}
@@ -838,15 +856,15 @@ export function TasksView(p: Props) {
                   {g.title} <span className="tv-count">{g.items.length}</span>
                 </button>
                 {!shut &&
-                  g.items.map(({ task: r, depth }) => {
+                  g.items.map(({ task: r, depth, notes }) => {
                     const idx = i++;
                     const d = due(r);
                     // Una subtarea bajo su madre no repite dónde está.
                     const where = depth ? '' : whereOf(r, grouping !== 'seccion' && !view.startsWith('sec:'));
-                    return (
+                    return [
                       <div
                         key={r.id}
-                        className={`tv-row${idx === at ? ' is-cursor' : ''}${r.status === 'done' ? ' is-done' : ''}${depth ? ' is-sub' : ''}`}
+                        className={`tv-row${idx === at ? ' is-cursor' : ''}${r.status === 'done' ? ' is-done' : ''}${depth ? ' is-sub' : ''}${notes.length ? ' has-loose' : ''}`}
                         style={depth ? ({ '--depth': depth } as CSSProperties) : undefined}
                         onMouseDown={() => setCursor(idx)}
                         // Sin sitio para el detalle (pantallas estrechas), un toque abre la nota.
@@ -866,8 +884,21 @@ export function TasksView(p: Props) {
                         {where && <span className="tv-where">{where}</span>}
                         {r.repeat && r.status !== 'done' && <Recur rule={r.repeat} />}
                         {r.dueAt && <span className={`tv-due${d! < 0 && r.status !== 'done' ? ' is-late' : d === 0 ? ' is-today' : ''}`}>{whenOf(r)}</span>}
-                      </div>
-                    );
+                      </div>,
+                      // Las notas sueltas no son tareas: sin casilla ni cursor; un clic señala su tarea.
+                      ...notes.map((n, j) => (
+                        <div
+                          key={`${r.id}:note:${j}`}
+                          className={`tv-loose${n.of.status === 'done' ? ' is-done' : ''}${j === notes.length - 1 ? ' is-last' : ''}`}
+                          style={{ '--depth': n.depth } as CSSProperties}
+                          onClick={() => (window.innerWidth <= 1100 ? p.onOpen(n.of) : setCursorId(n.of.id))}
+                          onDoubleClick={() => p.onOpen(n.of)}
+                        >
+                          <span className="tv-loose-dot" aria-hidden="true" />
+                          <span className="tv-loose-text">{n.note.text}</span>
+                        </div>
+                      )),
+                    ];
                   })}
               </section>
             );
@@ -1000,6 +1031,7 @@ function Detail({
   const [title, setTitle] = useState(row?.source ?? '');
   const [tag, setTag] = useState('');
   const [sub, setSub] = useState('');
+  const [note, setNote] = useState('');
   if (!row) return <aside className="tv-detail tv-detail-empty">{t('Elige una tarea para ver su detalle.')}</aside>;
   const up = row.parentId ? find(row.parentId) : undefined;
   const kids = row.kids.map((k) => find(k)).filter((k): k is Task => !!k);
@@ -1147,6 +1179,29 @@ function Detail({
         />
       </div>
 
+      <div className="tv-subs tv-looses" aria-label={t('Notas')}>
+        <span className="tv-subs-h">{t('Notas')}</span>
+        {row.notes.map((n, i) => (
+          <NoteLine key={`${i}\u0000${n.source}`} note={n} onSave={(source) => p.onNote(row, i, source)} />
+        ))}
+        <input
+          className="tv-sub-add"
+          placeholder={t('+ nota')}
+          aria-label={t('Añadir una nota')}
+          title={t('Un apunte bajo la tarea, sin casilla: no cuenta como tarea')}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && note.trim()) {
+              e.preventDefault();
+              p.onNote(row, null, note.trim());
+              setNote('');
+            } else if (e.key === 'Escape') e.currentTarget.blur();
+            e.stopPropagation();
+          }}
+        />
+      </div>
+
       {/* La nota donde vive la tarea, para leerla sin salir de Tareas. */}
       <NoteInside row={row} note={p.rows.find((r) => r.id === row.noteId)} onOpen={() => p.onOpen(row)} />
 
@@ -1168,6 +1223,34 @@ function Detail({
         </button>
       </div>
     </aside>
+  );
+}
+
+// Una nota suelta en el detalle: se edita ahí mismo; vacía, se quita.
+function NoteLine({ note, onSave }: { note: TaskNote; onSave: (source: string) => void }) {
+  const [text, setText] = useState(note.source);
+  return (
+    <div className="tv-loose-line" style={note.depth ? ({ '--depth': note.depth } as CSSProperties) : undefined}>
+      <span className="tv-loose-dot" aria-hidden="true" />
+      <input
+        value={text}
+        aria-label={t('Nota')}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => text.trim() !== note.source && onSave(text.trim())}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur();
+          else if (e.key === 'Escape') {
+            setText(note.source);
+            e.currentTarget.blur();
+          } else return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+      />
+      <button className="tv-loose-del" title={t('Quitar la nota')} aria-label={t('Quitar la nota')} onClick={() => onSave('')}>
+        ×
+      </button>
+    </div>
   );
 }
 
