@@ -351,10 +351,12 @@
 .tv-row.is-sub .tv-row-title { font-size: var(--text-sm); color: var(--text-muted); }
 /* Notas sueltas bajo una tarea («- nota» sin casilla): texto apagado, sin casilla,
    con un punto donde iría; a la altura de las subtareas. */
-.tv-loose { display: flex; align-items: flex-start; gap: 6px; padding: 0 12px 6px calc(28px + (var(--depth, 1) - 1) * 26px); margin-top: -4px; font-size: var(--text-sm); line-height: 1.45; cursor: default; }
+.tv-loose { display: flex; align-items: flex-start; gap: 6px; padding: 0 12px 6px calc(28px + (var(--depth, 1) - 1) * 26px); font-size: var(--text-sm); line-height: 1.45; cursor: default; }
 /* El texto empieza donde el título de su tarea; el punto, en el hueco entre la casilla y el título. */
 .tv-loose.is-last { border-bottom: 1px solid var(--line); padding-bottom: 9px; }
 .tv-row.has-loose { border-bottom-color: transparent; }
+/* Entre la tarea (o su fondo gris, si está señalada) y su primera nota, un poco de aire. */
+.tv-row.has-loose + .tv-loose { padding-top: 6px; }
 .tv-loose-dot { flex: none; display: flex; align-items: center; justify-content: center; width: 10px; height: 1.45em; }
 .tv-loose-dot::before { content: ''; width: 4px; height: 4px; border-radius: 50%; background: var(--text-ghost); }
 .tv-loose-text { flex: 1; min-width: 0; color: var(--text-faint); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
