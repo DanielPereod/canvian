@@ -23,7 +23,7 @@ import { DatabaseView } from './DatabaseView';
 import { NotebooksView, type NotebooksTarget } from './NotebooksView';
 import { setDbSource } from './dbquery';
 import { INBOX, TasksView, rememberTasksView, type TaskWhen } from './TasksView';
-import { addTaskItem, changeTask, listedTasks, contentOf, newTaskItem, removeTask, takeTask, type Task, type TaskChange } from './tasks';
+import { addTaskItem, addTaskNote, changeTask, changeTaskNote, listedTasks, contentOf, newTaskItem, removeTask, takeTask, type Task, type TaskChange } from './tasks';
 import { mergeTags, splitTags } from './tags';
 import { actionFor, keyParts, keysBlocked, setView, useKeymap } from '../keys';
 import { useSideWidth } from './Resizer';
@@ -513,6 +513,12 @@ export function Canvas({ profile, shell }: { profile: Profile; shell: Shell }) {
   const deleteTask = (task: Task) => {
     const row = rowNow(task.noteId);
     const doc = row && removeTask(row, task);
+    if (doc) saveDoc(row.id, doc);
+  };
+  // Las notas sueltas de una tarea (los puntos sin casilla que cuelgan de ella).
+  const noteOfTask = (task: Task, i: number | null, source: string) => {
+    const row = rowNow(task.noteId);
+    const doc = row && (i === null ? addTaskNote(row, task, source) : changeTaskNote(row, task, i, source));
     if (doc) saveDoc(row.id, doc);
   };
   // Lo que se apunta sin decir en qué nota va a «Tareas», arriba del todo (se crea si no está).
@@ -1415,6 +1421,7 @@ export function Canvas({ profile, shell }: { profile: Profile; shell: Shell }) {
           onOpen={openTask}
           onChange={changeTaskIn}
           onAdd={addTask}
+          onNote={noteOfTask}
           sections={sectionOptions}
           onMoveTask={moveTask}
           onDelete={deleteTask}

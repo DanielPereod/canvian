@@ -65,10 +65,13 @@ Las tareas no son notas aparte: son las casillas que escribes dentro de cualquie
   - [x] Comprar pintura ✅ 2026-09-20
   - [/] Mover los muebles
     - [ ] El sofá
+  - mejor el blanco roto, el blanco puro se ve azulado
 - [!] Llamar al fontanero
 ```
 
 `[ ]` pendiente, `[/]` en curso, `[!]` bloqueada y `[x]` hecha. Lo demás va en la propia línea: `📅 AAAA-MM-DD` es la fecha, `🛫 AAAA-MM-DD` el día en que empieza si dura varios, `⏰ 10:00-11:30` las horas, `⏫` `🔼` `🔽` la prioridad (alta, media, baja), `#palabra` una etiqueta y `✅ AAAA-MM-DD` cuándo se hizo. No hace falta escribirlo a mano: la vista de tareas (`A`) lo pone al cambiar la fecha, la prioridad o el estado, y lo escribe en la nota.
+
+Un punto sin casilla bajo una tarea (`- texto`, o `- ` al principio de una subtarea en el editor) es una nota suelta: un apunte que va con la tarea sin tener que ser otra nota de Canvian. No cuenta como tarea ni se marca; en la vista de tareas sale debajo de la suya, en el tablero dentro de su tarjeta, y en el detalle se añaden, cambian y quitan («+ nota»). Obsidian Tasks lo lee igual.
 
 Al actualizar desde una versión en la que las tareas eran notas, el servidor las pasa solo, una vez, a casillas dentro de su nota madre (con su estado, fecha, prioridad y etiquetas). Una tarea que tenía más texto, notas dentro o enlaces se queda como nota y su casilla la enlaza (`- [ ] [[Título]]`); las tareas rápidas y las que no estaban dentro de ninguna nota van a una nota «Tareas».
 

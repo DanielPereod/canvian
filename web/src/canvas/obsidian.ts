@@ -107,6 +107,39 @@ const TaskInput = TaskItem.extend({
             .run();
         },
       }),
+      // «- » al principio de una casilla la vuelve un punto sin casilla: una nota
+      // suelta bajo la tarea de encima, que no cuenta como tarea. Las casillas de
+      // antes y de después siguen en su lista.
+      new InputRule({
+        find: /^\s*[-*+]\s$/,
+        handler: ({ state, range }) => {
+          const $from = state.doc.resolve(range.from);
+          const d = $from.depth;
+          if (d < 3 || $from.index(d - 1) !== 0 || $from.node(d - 1).type.name !== 'taskItem') return null;
+          const { schema, tr } = state;
+          const bullet = schema.nodes.bulletList;
+          const li = schema.nodes.listItem;
+          if (!bullet || !li) return null;
+          const item = $from.node(d - 1);
+          const list = $from.node(d - 2);
+          const i = $from.index(d - 2);
+          tr.delete(range.from, range.to);
+          const para = tr.doc.resolve(tr.mapping.map(range.from)).parent;
+          const asLi = li.create(null, [para, ...(item.content.content.slice(1))]);
+          const before = list.content.content.slice(0, i);
+          const after = list.content.content.slice(i + 1);
+          const parts = [
+            ...(before.length ? [list.type.create(list.attrs, before)] : []),
+            bullet.create(null, asLi),
+            ...(after.length ? [list.type.create(list.attrs, after)] : []),
+          ];
+          const start = $from.before(d - 2);
+          tr.replaceWith(start, start + list.nodeSize - (range.to - range.from), parts);
+          // El cursor, al principio del punto nuevo.
+          const at = start + (before.length ? parts[0].nodeSize : 0) + 3;
+          tr.setSelection(TextSelection.create(tr.doc, at));
+        },
+      }),
     ];
   },
   addProseMirrorPlugins() {

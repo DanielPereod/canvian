@@ -45,7 +45,27 @@ export type Task = {
   parentId: string | null;
   depth: number;
   kids: string[];
+  /** Las notas sueltas bajo la tarea (los puntos sin casilla, ver `TaskNote`). */
+  notes: TaskNote[];
   updatedAt: string;
+};
+
+/**
+ * Una nota suelta: un punto sin casilla (o un párrafo sangrado) bajo una tarea.
+ *   - [ ] Tarea
+ *     - [ ] Subtarea
+ *     - nota de prueba
+ * No es una tarea (no se cuenta ni se marca); sale con la tarea en Tareas.
+ */
+export type TaskNote = {
+  /** El texto plano, con los [[enlaces]] por su nombre. */
+  text: string;
+  /** Lo mismo en Markdown, para editarlo. */
+  source: string;
+  /** 0 bajo la tarea; 1 si cuelga de otra nota suelta, etc. */
+  depth: number;
+  /** Cuántas subtareas directas van escritas antes que ella (para intercalarlas). */
+  at: number;
 };
 
 export type TaskChange = {
@@ -105,6 +125,37 @@ function tagsIn(text: string) {
 const plain = (content: JSONContent[] | undefined) =>
   (content ?? []).map((c) => (c.type === 'text' ? (c.text ?? '') : c.type === 'wikilink' ? String(c.attrs?.alias || c.attrs?.target || '') : c.type === 'hardBreak' ? ' ' : '')).join('');
 
+// Las notas sueltas de una casilla, en orden: los párrafos que hay directamente
+// en ella o en los puntos (de viñeta o numerados) que cuelgan de ella. Lo que
+// esté bajo una casilla (otra tarea) no cuenta. Cada una con el nodo de su
+// párrafo, la lista y el punto en que está (para cambiarla o quitarla).
+type NoteSpot = { para: JSONContent; depth: number; at: number; list: JSONContent | null; item: JSONContent; index: number };
+function noteSpots(item: JSONContent): NoteSpot[] {
+  const out: NoteSpot[] = [];
+  let at = 0;
+  const inItem = (node: JSONContent, depth: number, skipHead: boolean) => {
+    (node.content ?? []).forEach((c, i) => {
+      if (skipHead && i === 0) return;
+      if (c.type === 'paragraph') {
+        if (plain(c.content).trim()) out.push({ para: c, depth, at, list: null, item: node, index: i });
+      } else if (c.type === 'bulletList' || c.type === 'orderedList') {
+        (c.content ?? []).forEach((li, j) => {
+          const head = li.content?.[0];
+          if (head?.type === 'paragraph' && plain(head.content).trim()) out.push({ para: head, depth, at, list: c, item: li, index: j });
+          inItem(li, depth + 1, head?.type === 'paragraph');
+        });
+      } else if (c.type === 'taskList') {
+        if (node === item) at += c.content?.filter((k) => k.type === 'taskItem').length ?? 0;
+      }
+    });
+  };
+  inItem(item, 0, true);
+  return out;
+}
+
+const notesOf = (item: JSONContent): TaskNote[] =>
+  noteSpots(item).map(({ para, depth, at }) => ({ text: tidy(plain(para.content)), source: inlineToMd(para.content ?? []).trim(), depth, at }));
+
 // ── Leer ──────────────────────────────────────────────────────────────
 const cache = new Map<string, Task[]>();
 
@@ -145,6 +196,7 @@ export function tasksOf(row: NoteRow): Task[] {
         parentId: parent?.id ?? null,
         depth,
         kids: [],
+        notes: notesOf(child),
         updatedAt: row.updatedAt,
       };
       parent?.kids.push(task.id);
@@ -454,6 +506,53 @@ export function addTaskItem(row: NoteRow | null, item: JSONContent, under?: Task
     doc.content.push({ type: 'taskList', content: [item] });
   }
   return doc;
+}
+
+// ── Notas sueltas ─────────────────────────────────────────────────────
+
+/** El documento con una nota suelta («- texto») al final de la tarea, o null si ya no está. */
+export function addTaskNote(row: NoteRow, task: Task, source: string): JSONContent | null {
+  const doc = parseBody(row.bodyJson);
+  const content = inlineFromMd(tidy(source));
+  if (!doc || !content.length) return null;
+  const next = clone(doc);
+  const at = locate(next, task.n);
+  if (!at) return null;
+  const li: JSONContent = { type: 'listItem', content: [{ type: 'paragraph', content }] };
+  at.item.content ??= [{ type: 'paragraph' }];
+  const last = at.item.content[at.item.content.length - 1];
+  if (at.item.content.length > 1 && last.type === 'bulletList') last.content = [...(last.content ?? []), li];
+  else at.item.content.push({ type: 'bulletList', content: [li] });
+  return next;
+}
+
+/**
+ * El documento con la i-ésima nota suelta de la tarea cambiada o, con un texto
+ * vacío, quitada (o null si ya no está). Lo que cuelgue de ella se queda.
+ */
+export function changeTaskNote(row: NoteRow, task: Task, i: number, source: string): JSONContent | null {
+  const doc = parseBody(row.bodyJson);
+  if (!doc) return null;
+  const next = clone(doc);
+  const at = locate(next, task.n);
+  const spot = at && noteSpots(at.item)[i];
+  if (!spot) return null;
+  const content = inlineFromMd(tidy(source));
+  if (content.length) {
+    spot.para.content = content;
+    return next;
+  }
+  // Un párrafo suelto se quita; un punto, también, salvo que lleve algo debajo.
+  if (!spot.list) spot.item.content!.splice(spot.index, 1);
+  else if ((spot.item.content?.length ?? 0) > 1) delete spot.para.content;
+  else spot.list.content!.splice(spot.index, 1);
+  const prune = (node: JSONContent) => {
+    if (!node.content) return;
+    node.content = node.content.filter((c) => !((c.type === 'bulletList' || c.type === 'orderedList') && !c.content?.length));
+    node.content.forEach(prune);
+  };
+  prune(at.item);
+  return next;
 }
 
 /** Lo que se guarda de una nota con este documento. */
