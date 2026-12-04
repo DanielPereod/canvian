@@ -351,21 +351,32 @@
 .tv-row.is-sub .tv-row-title { font-size: var(--text-sm); color: var(--text-muted); }
 /* Notas sueltas bajo una tarea («- nota» sin casilla): texto apagado, sin casilla,
    con un punto donde iría; a la altura de las subtareas. */
-.tv-loose { display: flex; align-items: baseline; gap: 12px; padding: 0 12px 6px calc(16px + var(--depth, 1) * 26px); margin-top: -4px; cursor: default; }
+.tv-loose { display: flex; align-items: flex-start; gap: 6px; padding: 0 12px 6px calc(28px + (var(--depth, 1) - 1) * 26px); font-size: var(--text-sm); line-height: 1.45; cursor: default; }
+/* El texto empieza donde el título de su tarea; el punto, en el hueco entre la casilla y el título. */
 .tv-loose.is-last { border-bottom: 1px solid var(--line); padding-bottom: 9px; }
 .tv-row.has-loose { border-bottom-color: transparent; }
-.tv-loose-dot { flex: none; width: 16px; display: flex; justify-content: center; }
-.tv-loose-dot::before { content: ''; width: 4px; height: 4px; border-radius: 50%; background: var(--text-ghost); transform: translateY(-2px); }
-.tv-loose-text { flex: 1; min-width: 0; font-size: var(--text-sm); line-height: 1.45; color: var(--text-faint); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+/* Entre la tarea (o su fondo gris, si está señalada) y su primera nota, un poco de aire. */
+.tv-row.has-loose + .tv-loose { padding-top: 6px; }
+.tv-loose-dot { flex: none; display: flex; align-items: center; justify-content: center; width: 10px; height: 1.45em; }
+.tv-loose-dot::before { content: ''; width: 4px; height: 4px; border-radius: 50%; background: var(--text-ghost); }
+.tv-loose-text { flex: 1; min-width: 0; color: var(--text-faint); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .tv-loose.is-done .tv-loose-text { color: var(--text-ghost); }
-.tv-looses .tv-loose-line { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 6px 0 calc(6px + var(--depth, 0) * 18px); border-radius: var(--radius-xs); }
+/* En el detalle: el punto en la columna de las casillas de las subtareas y el texto entero. */
+.tv-looses .tv-loose-line { display: flex; align-items: flex-start; gap: 10px; padding: 3px 6px 3px calc(6px + var(--depth, 0) * 18px); border-radius: var(--radius-xs); font-size: var(--text-sm); line-height: 1.45; }
 .tv-looses .tv-loose-line:hover { background: var(--surface-sunken); }
-.tv-loose-line input { flex: 1; min-width: 0; padding: 4px 0; background: none; border: 0; outline: none; color: var(--text-muted); font: inherit; font-size: var(--text-sm); }
-.tv-loose-line input:focus { color: var(--text); }
-.tv-loose-del { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-pill); background: none; color: var(--text-ghost); font: inherit; cursor: pointer; opacity: 0; }
+.tv-loose-line .tv-loose-dot { width: 16px; height: calc(1.45em + 2px); }
+.tv-loose-line textarea { flex: 1; min-width: 0; padding: 1px 0; resize: none; overflow: hidden; background: none; border: 0; outline: none; color: var(--text-muted); font: inherit; line-height: inherit; }
+.tv-loose-line textarea:focus { color: var(--text); }
+.tv-loose-del { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-pill); background: none; color: var(--text-ghost); font: inherit; line-height: 1; cursor: pointer; opacity: 0; }
 .tv-loose-line:hover .tv-loose-del, .tv-loose-line:focus-within .tv-loose-del { opacity: 1; }
 .tv-loose-del:hover { color: var(--danger); }
 @media (hover: none) { .tv-loose-del { opacity: 1; } }
+.tv-loose-add { display: flex; align-items: center; gap: 10px; margin-top: 2px; padding: 3px 6px; border-radius: var(--radius-xs); color: var(--text-ghost); font-size: var(--text-sm); cursor: text; }
+.tv-loose-add:hover { background: var(--surface-sunken); }
+.tv-loose-plus { flex: none; width: 16px; text-align: center; line-height: 1; }
+.tv-loose-add input { flex: 1; min-width: 0; padding: 2px 0; background: none; border: 0; outline: none; color: var(--text); font: inherit; }
+.tv-loose-add input::placeholder { color: var(--text-ghost); }
+.tv-loose-add:focus-within .tv-loose-plus { color: var(--text-muted); }
 .tv-kids { flex: none; color: var(--text-ghost); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .tv-tag { color: var(--text-faint); font-size: var(--text-xs); white-space: nowrap; }
 .tv-where { color: var(--text-ghost); font-size: var(--text-xs); max-width: 28%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -430,8 +441,6 @@
 .tv-sub:hover { background: var(--surface-sunken); }
 .tv-sub-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: var(--text); }
 .tv-sub.is-done .tv-sub-title { color: var(--text-faint); text-decoration: line-through; text-decoration-color: var(--text-ghost); }
-.tv-sub-add { margin-top: 2px; padding: 5px 6px; background: none; border: 0; outline: none; color: var(--text); font: inherit; font-size: var(--text-sm); }
-.tv-sub-add::placeholder { color: var(--text-ghost); }
 .tv-detail-foot { margin-top: auto; padding-top: var(--space-3); border-top: 1px solid var(--line); display: flex; justify-content: space-between; }
 .tv-danger:hover { color: var(--danger); }
 
@@ -791,3 +800,5 @@ button.tv-agenda-date:hover { background: var(--surface-sunken); }
 .graph-legend li { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .graph-legend-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 @media (max-width: 700px) { .graph-legend { display: none; } }
+.tv-loose-add input:focus, .tv-loose-add input:focus-visible, .tv-loose-line textarea:focus-visible { outline: none; box-shadow: none; }
+.tv-loose-add:focus-within { background: var(--surface-sunken); }

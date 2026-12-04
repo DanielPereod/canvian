@@ -1162,9 +1162,10 @@ function Detail({
             {k.kids.length > 0 && <span className="tv-kids">{`${k.kids.filter((x) => find(x)?.status === 'done').length}/${k.kids.length}`}</span>}
           </div>
         ))}
-        <input
-          className="tv-sub-add"
-          placeholder={t('+ subtarea')}
+        <label className="tv-loose-add">
+          <span className="tv-loose-plus" aria-hidden="true">+</span>
+          <input
+          placeholder={t('Añadir subtarea')}
           aria-label={t('Añadir subtarea')}
           value={sub}
           onChange={(e) => setSub(e.target.value)}
@@ -1176,7 +1177,8 @@ function Detail({
             } else if (e.key === 'Escape') e.currentTarget.blur();
             e.stopPropagation();
           }}
-        />
+          />
+        </label>
       </div>
 
       <div className="tv-subs tv-looses" aria-label={t('Notas')}>
@@ -1184,9 +1186,10 @@ function Detail({
         {row.notes.map((n, i) => (
           <NoteLine key={`${i}\u0000${n.source}`} note={n} onSave={(source) => p.onNote(row, i, source)} />
         ))}
-        <input
-          className="tv-sub-add"
-          placeholder={t('+ nota')}
+        <label className="tv-loose-add">
+          <span className="tv-loose-plus" aria-hidden="true">+</span>
+          <input
+          placeholder={t('Añadir nota')}
           aria-label={t('Añadir una nota')}
           title={t('Un apunte bajo la tarea, sin casilla: no cuenta como tarea')}
           value={note}
@@ -1199,7 +1202,8 @@ function Detail({
             } else if (e.key === 'Escape') e.currentTarget.blur();
             e.stopPropagation();
           }}
-        />
+          />
+        </label>
       </div>
 
       {/* La nota donde vive la tarea, para leerla sin salir de Tareas. */}
@@ -1227,15 +1231,25 @@ function Detail({
 }
 
 // Una nota suelta en el detalle: se edita ahí mismo; vacía, se quita.
+// Se ve entera (crece con el texto), aunque se guarda en una sola línea.
 function NoteLine({ note, onSave }: { note: TaskNote; onSave: (source: string) => void }) {
   const [text, setText] = useState(note.source);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = '0';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
   return (
     <div className="tv-loose-line" style={note.depth ? ({ '--depth': note.depth } as CSSProperties) : undefined}>
       <span className="tv-loose-dot" aria-hidden="true" />
-      <input
+      <textarea
+        ref={ref}
+        rows={1}
         value={text}
         aria-label={t('Nota')}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => setText(e.target.value.replace(/\s*\n\s*/g, ' '))}
         onBlur={() => text.trim() !== note.source && onSave(text.trim())}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur();
