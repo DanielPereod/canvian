@@ -173,8 +173,21 @@ function NoteCard({ data, selected, ctx }: NodeProps<Node<Data>> & { ctx: Ctx })
   );
 }
 
-function FileCard({ data, selected }: NodeProps<Node<Data>>) {
+function FileCard({ id, data, selected, width, height }: NodeProps<Node<Data>>) {
   const src = data.file ?? '';
+  const flow = useReactFlow();
+  // La tarjeta toma la forma de la imagen: se queda con su ancho y ajusta el alto
+  // (también en las que se pegaron antes con el tamaño por defecto).
+  const fit = (img: HTMLImageElement) => {
+    const { naturalWidth: nw, naturalHeight: nh } = img;
+    if (!nw || !nh) return;
+    flow.updateNode(id, (n) => {
+      const w = n.width ?? n.measured?.width ?? width ?? 0;
+      const h = n.height ?? n.measured?.height ?? height ?? 0;
+      const want = Math.round((w * nh) / nw);
+      return w && Math.abs(want - h) > 1 ? { height: want } : {};
+    });
+  };
   const tint = tinted(data.color);
   const kind = /\.(mp4|webm|mov)$/i.test(src)
     ? 'video'
@@ -199,7 +212,7 @@ function FileCard({ data, selected }: NodeProps<Node<Data>>) {
       <NodeResizer isVisible={selected} minWidth={80} minHeight={48} keepAspectRatio={kind === 'image'} lineClassName="board-resize-line" handleClassName="board-resize-handle" />
       {handles}
       {kind === 'image' ? (
-        <img src={src} alt="" draggable={false} />
+        <img src={src} alt="" draggable={false} onLoad={(e) => fit(e.currentTarget)} />
       ) : kind === 'video' ? (
         <video src={src} controls preload="metadata" className="nodrag" />
       ) : (
