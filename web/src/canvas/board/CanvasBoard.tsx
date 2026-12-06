@@ -31,11 +31,12 @@ import { ulid } from 'ulidx';
 import type { NoteRow } from '../../api';
 import { fileExt, fileSize, openFile, uploadMedia } from '../media';
 import { boardIds, boardText, groupAround, inside, mergeBoards, parseBoard, type Board, type BoardNode } from './board';
-import { cleanDrawings, constrain, drawingBox, fontSize, isDrawColor, tidy, translate, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
+import { cleanDrawings, constrain, drawingBox, fontSize, isDrawColor, splitPen, strokeDiameter, tidy, translate, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
 import { DrawBar, DrawLayer, type Typing } from './Draw';
 import { StrokeSync, draftSender } from './strokes';
 import { StrokeCanvas, type LiveInk } from './StrokeCanvas';
 import { StrokeIndex, inkBox } from './paint';
+import { SKETCH_ICON, SketchTop, SketchTray, SketchWheel, loadSketch, saveSketch, slotStyle, type SketchPrefs } from './Sketch';
 import { onLive } from '../../live';
 import { BoardNav } from './BoardNav';
 import { BoardMenu, cardTint, type BoardMenuItem } from './BoardMenu';
@@ -472,7 +473,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     }
     // Cada trazo es un paso de deshacer al momento; lo demás (arrastrar
     // tarjetas, escribir) cuenta al dejar de tocar.
-    if (!sameList(drawings, lastDrawn.current) && gesture.current?.kind !== 'move') record(json);
+    if (!sameList(drawings, lastDrawn.current) && gesture.current?.kind !== 'move' && gesture.current?.kind !== 'cut') record(json);
     lastDrawn.current = drawings;
     const save = savedJson(board, drawings.length > 0);
     const text = bodyText;
@@ -840,6 +841,15 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     }
   };
   const [style, setStyleState] = useState(loadStyle);
+  // El modo dibujo (ver Sketch.tsx): las tarjetas quietas y atenuadas (o
+  // escondidas) y los pinceles de la bandeja.
+  const [sketch, setSketch] = useState(false);
+  const [hideCards, setHideCards] = useState(false);
+  const [sketchPrefs, setSketchPrefsState] = useState(loadSketch);
+  const setSketchPrefs = (next: SketchPrefs) => {
+    setSketchPrefsState(next);
+    saveSketch(next);
+  };
   const [draft, setDraft] = useState<Drawing | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   // Dibujos elegidos junto con otras cosas (con el recuadro, Mayúsculas y clic
@@ -874,7 +884,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   const typingRef = useRef<Typing | null>(null);
   const gesture = useRef<{
     pointer: number;
-    kind: 'draw' | 'erase' | 'move';
+    kind: 'draw' | 'erase' | 'cut' | 'move';
     start: { x: number; y: number };
     client: { x: number; y: number };
     orig?: Drawing;
@@ -956,6 +966,66 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     if (next !== 'select' && next !== 'box') deselectNodes();
   };
 
+  const toggleSketch = (on = !sketch) => {
+    commitTyping();
+    setSel(null);
+    setMany(new Set());
+    deselectNodes();
+    setSketch(on);
+    setTool(on ? 'pen' : 'select');
+    if (!on) setHideCards(false);
+  };
+
+  // La goma que corta: quita de los trazos lo que pasa bajo ella (las formas, enteras).
+  const cutAt = (x: number, y: number) => {
+    const p = flow.screenToFlowPosition({ x, y });
+    const r = 9 / flow.getZoom();
+    const ids = new Set(inkIndex.at(p.x, p.y, r));
+    if (!ids.size) return;
+    setDrawings((ds) => {
+      let changed = false;
+      const out: Drawing[] = [];
+      for (const d of ds) {
+        if (!ids.has(d.id)) {
+          out.push(d);
+          continue;
+        }
+        if (d.kind !== 'pen') {
+          changed = true;
+          continue;
+        }
+        const pieces = splitPen(d, p.x, p.y, r + strokeDiameter(d) / 2, ulid);
+        if (!pieces) out.push(d);
+        else {
+          changed = true;
+          out.push(...pieces);
+        }
+      }
+      return changed ? out : ds;
+    });
+  };
+
+  // Toques con varios dedos a la vez, sin moverlos: dos deshacen, tres rehacen.
+  const taps = useRef<{ at: number; max: number; moved: boolean; down: Map<number, { x: number; y: number }> } | null>(null);
+  const tapDown = (e: ReactPointerEvent) => {
+    if (e.pointerType !== 'touch') return;
+    if (!taps.current?.down.size) taps.current = { at: Date.now(), max: 0, moved: false, down: new Map() };
+    taps.current.down.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    taps.current.max = Math.max(taps.current.max, taps.current.down.size);
+  };
+  const tapMove = (e: ReactPointerEvent) => {
+    const at = taps.current?.down.get(e.pointerId);
+    if (at && Math.hypot(e.clientX - at.x, e.clientY - at.y) > 14) taps.current!.moved = true;
+  };
+  const tapUp = (e: ReactPointerEvent) => {
+    const tp = taps.current;
+    if (!tp?.down.delete(e.pointerId) || tp.down.size) return;
+    taps.current = null;
+    if (tp.moved || Date.now() - tp.at > 350 || tp.max < 2) return;
+    if (tp.max === 2) undo();
+    else redo();
+  };
+
   const toFlowPoint = (e: { clientX: number; clientY: number }) => flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
 
   // La goma borra lo que toca: se marca al pasar y se quita al soltar.
@@ -1012,6 +1082,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   };
 
   const onDrawDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (drawing && !(e.target as HTMLElement).closest('.draw-ui, .sketch-ui')) tapDown(e);
     // Con la flecha o el recuadro, tocar un trazo lo elige y lo arrastra (los
     // trazos van pintados en el <canvas>, que no recibe toques).
     if (!drawing && !pointers.current.size && !(e.pointerType === 'mouse' && e.button !== 0) && (e.target as HTMLElement).closest('.react-flow__renderer')) {
@@ -1034,7 +1105,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     if (tool === 'box') return onBoxDown(e);
     if (!drawing) return;
     const target = e.target as HTMLElement;
-    if (target.closest('.draw-ui, .board-tools, .board-nav, .draw-textarea')) return;
+    if (target.closest('.draw-ui, .sketch-ui, .board-tools, .board-nav, .draw-textarea')) return;
     e.stopPropagation();
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -1080,7 +1151,15 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       setTyping({ id: ulid(), x: p.x, y: p.y - fs * 0.6, text: '', ...style });
       return;
     }
-    if (tool === 'eraser') {
+    // El botón lateral del S Pen (o la punta de borrar de otros lápices): goma
+    // mientras se mantiene, la que corta en el modo dibujo.
+    const penButton = e.pointerType === 'pen' && (e.button === 2 || e.button === 5 || (e.buttons & 2) !== 0 || (e.buttons & 32) !== 0);
+    if (tool === 'cut' || (penButton && sketch)) {
+      gesture.current = { ...base, kind: 'cut' };
+      cutAt(e.clientX, e.clientY);
+      return;
+    }
+    if (tool === 'eraser' || penButton) {
       gesture.current = { ...base, kind: 'erase' };
       eraseAt(e.clientX, e.clientY);
       return;
@@ -1089,7 +1168,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     gesture.current = { ...base, kind: 'draw' };
     const d: Drawing =
       tool === 'pen'
-        ? { id: ulid(), kind: 'pen', pts: [p.x, p.y, e.pointerType === 'pen' ? e.pressure : 0.5], ...(e.pointerType === 'pen' ? { pr: 1 as const } : {}), ...style }
+        ? { id: ulid(), kind: 'pen', pts: [p.x, p.y, e.pointerType === 'pen' ? e.pressure : 0.5], ...(e.pointerType === 'pen' ? { pr: 1 as const } : {}), ...(sketch ? slotStyle(sketchPrefs.slots[sketchPrefs.active]) : style) }
         : { id: ulid(), kind: tool as ShapeKind, x1: p.x, y1: p.y, x2: p.x, y2: p.y, seed: Math.floor(Math.random() * 2 ** 31), ...style };
     draftRef.current = d;
     setDraft(d);
@@ -1141,6 +1220,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
         else delete host.current!.dataset.hoverInk;
       }
     }
+    tapMove(e);
     if (pan.current?.pointer === e.pointerId) {
       const { vp, x, y } = pan.current;
       flow.setViewport({ x: vp.x + e.clientX - x, y: vp.y + e.clientY - y, zoom: vp.zoom });
@@ -1182,11 +1262,11 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       setDrawings((ds) => ds.map((d) => (d.id === moved.id ? moved : d)));
       return;
     }
-    if (g.kind === 'erase') {
+    if (g.kind === 'erase' || g.kind === 'cut') {
       // Entre dos movimientos rápidos, se repasa el camino a saltitos.
       const { x, y } = g.client;
       const steps = Math.ceil(Math.hypot(e.clientX - x, e.clientY - y) / 6);
-      for (let i = 1; i <= steps; i++) eraseAt(x + ((e.clientX - x) * i) / steps, y + ((e.clientY - y) * i) / steps);
+      for (let i = 1; i <= steps; i++) (g.kind === 'cut' ? cutAt : eraseAt)(x + ((e.clientX - x) * i) / steps, y + ((e.clientY - y) * i) / steps);
       g.client = { x: e.clientX, y: e.clientY };
       return;
     }
@@ -1227,6 +1307,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   };
 
   const onDrawUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    tapUp(e);
     if (pan.current?.pointer === e.pointerId) pan.current = null;
     pointers.current.delete(e.pointerId);
     // Hasta levantar todos los dedos no se vuelve a dibujar.
@@ -1241,7 +1322,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       setErasing(erasingRef.current);
       return;
     }
-    if (g.kind === 'move') return;
+    if (g.kind === 'move' || g.kind === 'cut') return;
     const d = draftRef.current;
     draftRef.current = null;
     setDraft(null);
@@ -1257,7 +1338,9 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       if (isTyping(e.target) || document.querySelector('.inspector, .overlay')) return;
       const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
       const picked = selectedIds();
-      if (mod && e.code === 'KeyZ') e.shiftKey ? redo() : undo();
+      if (!mod && !e.altKey && !e.shiftKey && e.code === 'KeyD') toggleSketch();
+      else if (e.key === 'Escape' && sketch && !sel && !typingRef.current) toggleSketch(false);
+      else if (mod && e.code === 'KeyZ') e.shiftKey ? redo() : undo();
       else if (mod && !e.shiftKey && e.code === 'KeyY') redo();
       else if (mod && !e.shiftKey && e.code === 'KeyD' && (picked.size || sel || manyRef.current.size)) duplicate(picked);
       else if (mod && !e.shiftKey && e.code === 'KeyA') selectAll();
@@ -1423,7 +1506,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   return (
     <div
       ref={host}
-      className={`board${drawing ? ' is-drawing' : ''}`}
+      className={`board${drawing ? ' is-drawing' : ''}${sketch ? ' is-sketch' : ''}${sketch && hideCards ? ' is-cards-hidden' : ''}`}
       data-tool={tool}
       // La hoja deja el Esc al lienzo mientras haya herramienta, dibujo o tarjetas elegidas.
       data-esc={tool !== 'select' || sel || count ? '' : undefined}
@@ -1434,6 +1517,12 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       // Clic derecho en un dibujo: su menú (las tarjetas, flechas y el vacío
       // los lleva React Flow).
       onContextMenuCapture={(e) => {
+        // En el modo dibujo, el botón del lápiz o una pulsación larga no abren menús.
+        if (sketch) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         const id = (e.target as Element).closest?.('[data-draw-id]')?.getAttribute('data-draw-id') ?? ((e.target as Element).closest?.('.react-flow__renderer') ? inkAt(e) : null);
         if (!id || drawing) return;
         e.preventDefault();
@@ -1474,7 +1563,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
           setSel(null);
           setMany(new Set());
           // Doble clic en el vacío: tarjeta nueva, ya escribiendo.
-          if (e.detail === 2) add('text', flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }), { editing: true });
+          if (e.detail === 2 && !sketch) add('text', flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }), { editing: true });
         }}
         onNodeClick={(e) => {
           setSel(null);
@@ -1536,9 +1625,9 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
         // Dibujando, las tarjetas se quedan quietas y un dedo solo dibuja; el
         // lienzo se mueve con la rueda, con dos dedos o con el botón central
         // (eso lo lleva la capa de dibujo, no React Flow).
-        nodesDraggable={!drawing}
-        nodesConnectable={!drawing}
-        elementsSelectable={!drawing}
+        nodesDraggable={!drawing && !sketch}
+        nodesConnectable={!drawing && !sketch}
+        elementsSelectable={!drawing && !sketch}
         // Con el recuadro, arrastrar en el vacío elige (también con el dedo); el
         // lienzo se mueve con la rueda, con dos dedos o con el botón central, y
         // eso lo lleva la capa de dibujo.
@@ -1580,7 +1669,35 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
           />
         </ViewportPortal>
       </ReactFlow>
+      {sketch ? (
+        <div className="sketch-ui">
+          <SketchTop hideCards={hideCards} onHideCards={setHideCards} penOnly={penOnly} onPenOnly={penSeen || TOUCH_SCREEN ? setPenOnly : undefined} onExit={() => toggleSketch(false)} />
+          <SketchTray
+            prefs={sketchPrefs}
+            tool={tool}
+            onSlot={(i) => {
+              setSketchPrefs({ ...sketchPrefs, active: i });
+              pickTool('pen');
+            }}
+            onTool={pickTool}
+          />
+          <SketchWheel
+            prefs={sketchPrefs}
+            canUndo={hist.current.at > 0 || !sameSnap(hist.current.stack[hist.current.at], snapNow)}
+            canRedo={hist.current.at < hist.current.stack.length - 1 && sameSnap(hist.current.stack[hist.current.at], snapNow)}
+            onUndo={undo}
+            onRedo={redo}
+            onSlotChange={(slot) => {
+              setSketchPrefs({ ...sketchPrefs, slots: sketchPrefs.slots.map((x, i) => (i === sketchPrefs.active ? slot : x)) });
+              if (tool !== 'pen') pickTool('pen');
+            }}
+            onCorner={(corner) => setSketchPrefs({ ...sketchPrefs, corner })}
+            onRecent={(c) => setSketchPrefs({ ...sketchPrefs, recent: [c, ...sketchPrefs.recent.filter((x) => x !== c)].slice(0, 6) })}
+          />
+        </div>
+      ) : (
       <DrawBar
+        onSketch={() => toggleSketch(true)}
         tool={tool}
         color={sel ? (drawings.find((d) => d.id === sel)?.color ?? style.color) : style.color}
         size={sel ? (drawings.find((d) => d.id === sel)?.size ?? style.size) : style.size}
@@ -1595,12 +1712,13 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
         penOnly={penOnly}
         onPenOnly={penSeen || TOUCH_SCREEN ? setPenOnly : undefined}
       />
+      )}
       {!nodes.length && !drawings.length && !drawing && (
         <p className="board-empty">
           {t('Doble clic para una')} <em>{t('tarjeta')}</em>{t(', o pega o suelta un archivo')}
         </p>
       )}
-      {count > 1 || picked.some((n) => n.type === 'group') ? (
+      {sketch ? null : count > 1 || picked.some((n) => n.type === 'group') ? (
         <nav className="board-tools surface-2" aria-label={t('Lo elegido')}>
           <span className="board-tools-count meta">{tn(count, '{n} elegido', '{n} elegidos')}</span>
           <span className="board-tools-sep" />

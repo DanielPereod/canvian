@@ -20,14 +20,21 @@ export const DRAW_SIZES: DrawSize[] = [1, 2, 3];
 type Style = { color: DrawColor; size: DrawSize };
 export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse';
 
+// Los pinceles del modo dibujo (sin `brush`, el bolígrafo de siempre).
+export const BRUSHES = ['pen', 'pencil', 'marker', 'highlighter'] as const;
+export type Brush = (typeof BRUSHES)[number];
+
 export type Drawing =
   // pts: x, y y presión, de tres en tres. `pr`: la presión es la del lápiz.
-  | ({ id: string; kind: 'pen'; pts: number[]; pr?: 1 } & Style)
+  // Del modo dibujo: `brush`, `w` (grosor libre, en px del lienzo; manda sobre
+  // `size`) y `op` (opacidad, de 0,05 a 1).
+  | ({ id: string; kind: 'pen'; pts: number[]; pr?: 1; brush?: Brush; w?: number; op?: number } & Style)
   | ({ id: string; kind: ShapeKind; x1: number; y1: number; x2: number; y2: number; seed: number } & Style)
   | ({ id: string; kind: 'text'; x: number; y: number; text: string } & Style);
 
 // `box`: arrastrar en el vacío hace un recuadro que elige lo que abarca.
-export type Tool = 'select' | 'box' | 'pen' | ShapeKind | 'text' | 'eraser';
+// `cut`: la goma que corta (borra solo por donde pasa; ver splitPen).
+export type Tool = 'select' | 'box' | 'pen' | ShapeKind | 'text' | 'eraser' | 'cut';
 
 const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
 
@@ -37,7 +44,15 @@ export function cleanDrawings(v: unknown): Drawing[] {
   return v.filter((d): d is Drawing => {
     if (!d || typeof d !== 'object' || typeof d.id !== 'string') return false;
     if (!isDrawColor(d.color) || !DRAW_SIZES.includes(d.size)) return false;
-    if (d.kind === 'pen') return Array.isArray(d.pts) && d.pts.length >= 3 && d.pts.every(num);
+    if (d.kind === 'pen')
+      return (
+        Array.isArray(d.pts) &&
+        d.pts.length >= 3 &&
+        d.pts.every(num) &&
+        (d.brush === undefined || BRUSHES.includes(d.brush)) &&
+        (d.w === undefined || (num(d.w) && d.w > 0 && d.w <= 200)) &&
+        (d.op === undefined || (num(d.op) && d.op > 0 && d.op <= 1))
+      );
     if (d.kind === 'text') return num(d.x) && num(d.y) && typeof d.text === 'string';
     return ['line', 'arrow', 'rect', 'ellipse'].includes(d.kind) && [d.x1, d.y1, d.x2, d.y2, d.seed].every(num);
   });
@@ -46,6 +61,12 @@ export function cleanDrawings(v: unknown): Drawing[] {
 // Grosor de cada tamaño: trazo de las formas, diámetro del lápiz y letra.
 export const strokeWidth = (s: DrawSize) => [0, 1.6, 3, 5.5][s];
 export const penWidth = (s: DrawSize) => [0, 4, 8, 15][s];
+/** El grosor de un trazo libre: el suyo, si lo eligió en el modo dibujo. */
+export const strokeDiameter = (d: { size: DrawSize; w?: number }) => d.w ?? penWidth(d.size);
+/** El tamaño fijo más cercano a un grosor libre (para quien no entienda `w`). */
+export const nearestSize = (w: number): DrawSize => (w < 6 ? 1 : w < 11.5 ? 2 : 3);
+/** La opacidad con la que se pinta un trazo. */
+export const inkOpacity = (d: Drawing) => (d.kind === 'pen' ? (d.op ?? (d.brush === 'highlighter' ? 0.35 : 1)) : 1);
 export const fontSize = (s: DrawSize) => [0, 18, 26, 40][s];
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -97,6 +118,17 @@ function penPoints(pts: number[]) {
   return out;
 }
 
+// Cómo responde cada pincel a la presión y a la velocidad.
+const BRUSH_FEEL: Record<Brush, { thinning: number; smoothing: number; streamline: number }> = {
+  // Bolígrafo: se adelgaza con poca presión (el de siempre).
+  pen: { thinning: 0.55, smoothing: 0.5, streamline: 0.45 },
+  // Lápiz: fino y nervioso, cambia poco de grosor; lleva grano al pintarse.
+  pencil: { thinning: 0.25, smoothing: 0.35, streamline: 0.3 },
+  // Rotulador y resaltador: el mismo grosor de principio a fin, muy suaves.
+  marker: { thinning: 0, smoothing: 0.6, streamline: 0.55 },
+  highlighter: { thinning: 0, smoothing: 0.6, streamline: 0.6 },
+};
+
 // ── Formas: rough.js les da el aire de dibujo a mano ──────────────────
 
 const gen = rough.generator();
@@ -115,11 +147,7 @@ export function drawingPaths(d: Drawing): string[] {
   if (hit) return hit;
   let paths: string[] = [];
   if (d.kind === 'pen') {
-    paths = [
-      outline(
-        getStroke(penPoints(d.pts), { size: penWidth(d.size), thinning: 0.55, smoothing: 0.5, streamline: 0.45, simulatePressure: !d.pr, last: true }),
-      ),
-    ];
+    paths = [outline(getStroke(penPoints(d.pts), { size: strokeDiameter(d), ...BRUSH_FEEL[d.brush ?? 'pen'], simulatePressure: !d.pr && (d.brush ?? 'pen') !== 'marker' && d.brush !== 'highlighter', last: true }))];
   } else if (d.kind !== 'text') {
     const o = { seed: d.seed, roughness: 1, bowing: 1, strokeWidth: strokeWidth(d.size), stroke: 'currentColor' };
     const x = Math.min(d.x1, d.x2);
@@ -171,4 +199,26 @@ export function constrain(kind: ShapeKind, x1: number, y1: number, x2: number, y
   }
   const s = Math.max(Math.abs(dx), Math.abs(dy));
   return { x2: x1 + Math.sign(dx || 1) * s, y2: y1 + Math.sign(dy || 1) * s };
+}
+
+/**
+ * La goma que corta: quita de un trazo libre lo que cae a `r` o menos de un
+ * punto y deja los trozos que sobran como trazos nuevos (con `newId`). Da null
+ * si no toca nada.
+ */
+export function splitPen(d: Extract<Drawing, { kind: 'pen' }>, x: number, y: number, r: number, newId: () => string): Drawing[] | null {
+  const runs: number[][] = [];
+  let run: number[] = [];
+  let cut = false;
+  for (let i = 0; i + 2 < d.pts.length; i += 3) {
+    if (Math.hypot(d.pts[i] - x, d.pts[i + 1] - y) <= r) {
+      cut = true;
+      if (run.length) runs.push(run);
+      run = [];
+    } else run.push(d.pts[i], d.pts[i + 1], d.pts[i + 2]);
+  }
+  if (run.length) runs.push(run);
+  if (!cut) return null;
+  // Un trozo de un solo punto se queda si el trazo era un punto; si no, sobra.
+  return runs.filter((p) => p.length >= 6).map((pts) => ({ ...d, id: newId(), pts }));
 }

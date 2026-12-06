@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { DRAW_COLORS, DRAW_SIZES, drawPaint, drawingPaths, fontSize, hitPath, penWidth, type DrawColor, type DrawSize, type Drawing, type Tool } from './draw';
+import { DRAW_COLORS, DRAW_SIZES, drawPaint, drawingPaths, fontSize, hitPath, inkOpacity, penWidth, type DrawColor, type DrawSize, type Drawing, type Tool } from './draw';
 import { ColorPick } from '../ColorPick';
+import { SKETCH_ICON } from './Sketch';
 import { t } from '../../i18n';
 
 // La capa de dibujo (va dentro del lienzo, así que se mueve y se acerca con
@@ -56,7 +57,7 @@ function Shape({ d, faded, onDown, onEdit }: { d: Drawing; faded?: boolean; onDo
     );
   }
   return (
-    <g className={cls} style={paint.style} data-draw={d.id}>
+    <g className={cls} style={d.kind === 'pen' && inkOpacity(d) < 1 ? { ...paint.style, opacity: inkOpacity(d) } : paint.style} data-draw={d.id}>
       {drawingPaths(d).map((p, i) => (d.kind === 'pen' ? <path key={i} d={p} className="draw-ink" /> : <path key={i} d={p} className="draw-line" />))}
       {onDown && <path d={hitPath(d)} className="draw-hit nopan nodrag" data-draw-id={d.id} onPointerDown={onDown} />}
     </g>
@@ -170,12 +171,22 @@ type BarProps = {
   /** Solo dibuja el lápiz; el dedo mueve el lienzo (y la mano apoyada no pinta). */
   penOnly?: boolean;
   onPenOnly?: (on: boolean) => void;
+  /** Entrar en el modo dibujo (ver Sketch.tsx). */
+  onSketch?: () => void;
 };
 
-export function DrawBar({ tool, color, size, showStyle, canUndo, canRedo, onTool, onColor, onSize, onUndo, onRedo, penOnly, onPenOnly }: BarProps) {
+export function DrawBar({ tool, color, size, showStyle, canUndo, canRedo, onTool, onColor, onSize, onUndo, onRedo, penOnly, onPenOnly, onSketch }: BarProps) {
   return (
     <div className="draw-ui">
       <nav className="draw-rail surface-2" aria-label={t('Dibujar')}>
+        {onSketch && (
+          <>
+            <button className="draw-sketch" title={`${t('Modo dibujo')} (D)`} aria-label={t('Modo dibujo')} onClick={onSketch}>
+              {SKETCH_ICON}
+            </button>
+            <span className="draw-rail-sep" />
+          </>
+        )}
         {TOOLS.map((x) => (
           <button key={x.id} className={tool === x.id ? 'is-on' : ''} title={t(x.label)} aria-label={t(x.label)} aria-pressed={tool === x.id} onClick={() => onTool(x.id)}>
             {x.icon}
