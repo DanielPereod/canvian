@@ -20,7 +20,26 @@ export type BoardEdge = { id: string; fromNode: string; toNode: string; label?: 
 // con id `base`), y el fondo del lienzo (sin `grid`, puntos).
 export type Layer = { id: string; name: string; hidden?: boolean; locked?: boolean; opacity?: number };
 export type Grid = 'dots' | 'lines' | 'none';
-export type Board = { type: 'canvas'; nodes: BoardNode[]; edges: BoardEdge[]; drawings?: Drawing[]; drawn?: boolean; layers?: Layer[]; grid?: Grid };
+// Imágenes para calcar: debajo de todo, solo en el modo dibujo. `locked`, fija.
+export type Trace = { id: string; src: string; x: number; y: number; w: number; h: number; opacity?: number; locked?: boolean };
+export type Board = { type: 'canvas'; nodes: BoardNode[]; edges: BoardEdge[]; drawings?: Drawing[]; drawn?: boolean; layers?: Layer[]; grid?: Grid; traces?: Trace[] };
+
+function cleanTraces(v: unknown): Trace[] {
+  if (!Array.isArray(v)) return [];
+  const n = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
+  return v
+    .filter((t): t is Trace => !!t && typeof t.id === 'string' && typeof t.src === 'string' && t.src.length < 2000 && [t.x, t.y, t.w, t.h].every(n) && t.w > 0 && t.h > 0)
+    .map((t) => ({
+      id: t.id,
+      src: t.src,
+      x: t.x,
+      y: t.y,
+      w: t.w,
+      h: t.h,
+      ...(n(t.opacity) && t.opacity! >= 0.05 && t.opacity! <= 1 ? { opacity: t.opacity } : {}),
+      ...(t.locked === true ? { locked: true } : {}),
+    }));
+}
 
 export const BASE_LAYER = 'base';
 export const layersOf = (b: { layers?: Layer[] }): Layer[] => (b.layers?.length ? b.layers : [{ id: BASE_LAYER, name: 'Capa 1' }]);
@@ -63,6 +82,7 @@ export function parseBoard(bodyJson: string | null): Board {
     if (v && v.type === 'canvas' && Array.isArray(v.nodes)) {
       const drawings = cleanDrawings(v.drawings);
       const layers = cleanLayers(v.layers);
+      const traces = cleanTraces(v.traces);
       return {
         type: 'canvas',
         nodes: v.nodes,
@@ -71,6 +91,7 @@ export function parseBoard(bodyJson: string | null): Board {
         ...(v.drawn === true ? { drawn: true } : {}),
         ...(layers.length ? { layers } : {}),
         ...(v.grid === 'lines' || v.grid === 'none' ? { grid: v.grid } : {}),
+        ...(traces.length ? { traces } : {}),
       };
     }
   } catch {
@@ -121,11 +142,12 @@ export function mergeBoards(base: Board, local: Board, remote: Board, known: Set
   const ids = new Set(nodes.map((n) => n.id));
   const edges = mergeList(base.edges, local.edges, remote.edges, known).filter((e) => ids.has(e.fromNode) && ids.has(e.toNode));
   const drawings = mergeList(base.drawings ?? [], local.drawings ?? [], remote.drawings ?? [], known);
-  // Las capas y el fondo, enteros: los de fuera si allí han cambiado.
+  // Las capas, el fondo y los calcos, enteros: los de fuera si allí han cambiado.
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
   const layers = same(remote.layers, base.layers) ? local.layers : remote.layers;
   const grid = same(remote.grid, base.grid) ? local.grid : remote.grid;
-  return { type: 'canvas', nodes, edges, ...(drawings.length ? { drawings } : {}), ...(layers?.length ? { layers } : {}), ...(grid ? { grid } : {}) };
+  const traces = same(remote.traces, base.traces) ? local.traces : remote.traces;
+  return { type: 'canvas', nodes, edges, ...(drawings.length ? { drawings } : {}), ...(layers?.length ? { layers } : {}), ...(grid ? { grid } : {}), ...(traces?.length ? { traces } : {}) };
 }
 
 // Los ids de todo lo que hay en un lienzo (tarjetas, flechas y dibujos).

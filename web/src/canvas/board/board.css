@@ -367,3 +367,12 @@
   animation: sketch-picked 0.9s var(--ease-out) both;
 }
 @keyframes sketch-picked { 0% { scale: 0.4; opacity: 0; } 20% { scale: 1; opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; translate: 0 -24px; } }
+
+/* Calco: las imágenes, debajo de las tarjetas y del dibujo. */
+.draw-traces { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
+.draw-traces img { position: absolute; max-width: none; user-select: none; }
+.trace-box { position: absolute; border: 1.5px dashed var(--accent); border-radius: 4px; cursor: move; touch-action: none; }
+.sketch-traces-empty { margin: 0; padding: 0 6px 4px; font-size: var(--text-xs, 12px); color: var(--text-muted); }
+.sketch-trace { cursor: default; }
+.sketch-trace img { width: 44px; height: 32px; object-fit: cover; border-radius: 6px; flex: none; }
+.sketch-trace input[type='range'] { flex: 1; min-width: 0; accent-color: var(--accent); }

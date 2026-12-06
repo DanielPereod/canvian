@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useStore } from '@xyflow/react';
 import { t } from '../../i18n';
 import { drawPaint, type DrawColor } from './draw';
-import type { Grid, Layer } from './board';
+import type { Grid, Layer, Trace } from './board';
 import { SKETCH_COLORS } from './Sketch';
 
 // Las capas, el lazo, el fondo y exportar del modo dibujo.
@@ -260,5 +260,132 @@ export function LassoBox({ box, count, layers, layer, busy, onDuplicate, onDelet
         </div>
       )}
     </>
+  );
+}
+
+// ── Calco: imágenes debajo del dibujo ────────────────────────────────
+
+export const TRACE_ICON = icon(
+  <>
+    <rect x="3.5" y="5" width="17" height="14" rx="2" />
+    <path d="M3.5 16l5-5 4 4 2.5-2.5 5.5 5.5" />
+    <circle cx="15.5" cy="9.5" r="1.6" />
+  </>,
+  18,
+);
+const PIN = icon(<path d="M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6" />);
+
+/** Las imágenes para calcar, debajo de las tarjetas y del dibujo (no se tocan). */
+export function TraceLayer({ traces }: { traces: Trace[] }) {
+  const [tx, ty, zoom] = useStore((s) => s.transform);
+  return (
+    <div className="draw-traces" aria-hidden>
+      {traces.map((tr) => (
+        <img
+          key={tr.id}
+          src={tr.src}
+          alt=""
+          draggable={false}
+          style={{ left: tr.x * zoom + tx, top: tr.y * zoom + ty, width: tr.w * zoom, height: tr.h * zoom, opacity: tr.opacity ?? 0.5 }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Las asas de los calcos sin fijar: arrastrar mueve, la esquina cambia el tamaño. */
+export function TraceBoxes({ traces }: { traces: Trace[] }) {
+  const [tx, ty, zoom] = useStore((s) => s.transform);
+  return (
+    <>
+      {traces
+        .filter((tr) => !tr.locked)
+        .map((tr) => (
+          <div
+            key={tr.id}
+            className="trace-box"
+            data-trace={tr.id}
+            data-h="move"
+            title={t('Arrastra para mover; fíjala en el panel de calco')}
+            style={{ left: tr.x * zoom + tx, top: tr.y * zoom + ty, width: tr.w * zoom, height: tr.h * zoom }}
+          >
+            <span className="lasso-h is-scale" data-h="scale" title={t('Cambiar el tamaño')} />
+          </div>
+        ))}
+    </>
+  );
+}
+
+type TraceProps = {
+  traces: Trace[];
+  busy: boolean;
+  onAdd: (file: File) => void;
+  onChange: (traces: Trace[]) => void;
+  onClose: () => void;
+};
+
+export function TracePanel({ traces, busy, onAdd, onChange, onClose }: TraceProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const set = (id: string, patch: Partial<Trace>) =>
+    onChange(
+      traces.map((tr) => {
+        if (tr.id !== id) return tr;
+        const next = { ...tr, ...patch };
+        if (!next.locked) delete next.locked;
+        return next;
+      }),
+    );
+  useEffect(() => {
+    const away = (e: PointerEvent) => {
+      const el = e.target as HTMLElement;
+      if (ref.current?.contains(el) || el.closest?.('.sketch-trace-btn, .trace-box')) return;
+      onClose();
+      if (!el.closest?.('.sketch-ui')) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('pointerdown', away, true);
+    return () => window.removeEventListener('pointerdown', away, true);
+  }, [onClose]);
+  return (
+    <div ref={ref} className="sketch-layers sketch-traces surface-2" role="dialog" aria-label={t('Calco')}>
+      <header>
+        <strong>{t('Calco')}</strong>
+        <button title={t('Añadir una imagen para calcar')} aria-label={t('Añadir imagen')} disabled={busy} onClick={() => file.current?.click()}>
+          {PLUS}
+        </button>
+        <input
+          ref={file}
+          type="file"
+          accept="image/*"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) onAdd(f);
+          }}
+        />
+      </header>
+      {!traces.length && <p className="sketch-traces-empty">{busy ? t('Subiendo…') : t('Pon una imagen debajo del dibujo para calcarla. Solo se ve en el modo dibujo.')}</p>}
+      <ol>
+        {traces
+          .slice()
+          .reverse()
+          .map((tr) => (
+            <li key={tr.id} className="sketch-trace">
+              <img src={tr.src} alt="" />
+              <input type="range" min={5} max={100} title={t('Opacidad')} aria-label={t('Opacidad')} value={Math.round((tr.opacity ?? 0.5) * 100)} onChange={(e) => set(tr.id, { opacity: Number(e.target.value) / 100 })} />
+              <button className={tr.locked ? 'is-on' : ''} title={tr.locked ? t('Soltar para moverla') : t('Fijar (ya no se mueve)')} aria-pressed={!!tr.locked} onClick={() => set(tr.id, { locked: !tr.locked })}>
+                {tr.locked ? PIN : UNLOCK}
+              </button>
+              <button className="is-danger" title={t('Quitar la imagen')} aria-label={t('Quitar')} onClick={() => onChange(traces.filter((x) => x.id !== tr.id))}>
+                {TRASH}
+              </button>
+            </li>
+          ))}
+      </ol>
+    </div>
   );
 }

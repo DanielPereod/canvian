@@ -4,7 +4,7 @@ import { ColorPick } from '../ColorPick';
 import { t } from '../../i18n';
 import { BRUSHES, drawPaint, nearestSize, type Brush, type DrawColor, type Tool } from './draw';
 import type { Grid } from './board';
-import { EXPORT_ICON, GRID_ICON, GRID_NAME, LASSO_ICON, LAYERS_ICON } from './SketchLayers';
+import { EXPORT_ICON, GRID_ICON, GRID_NAME, LASSO_ICON, LAYERS_ICON, TRACE_ICON } from './SketchLayers';
 
 // El modo dibujo: el canvas se vuelve un cuaderno de bocetos. Las tarjetas se
 // quedan atenuadas y quietas, y la barra de siempre deja sitio a:
@@ -375,16 +375,21 @@ type TopProps = {
   grid: Grid;
   onGrid: (g: Grid) => void;
   onExport?: () => void;
+  traceOpen: boolean;
+  onTrace: () => void;
   onExit: () => void;
 };
 
 const NEXT_GRID: Record<Grid, Grid> = { dots: 'lines', lines: 'none', none: 'dots' };
 
-export function SketchTop({ hideCards, onHideCards, penOnly, onPenOnly, layersOpen, onLayers, grid, onGrid, onExport, onExit }: TopProps) {
+export function SketchTop({ hideCards, onHideCards, penOnly, onPenOnly, layersOpen, onLayers, grid, onGrid, onExport, traceOpen, onTrace, onExit }: TopProps) {
   return (
     <div className="sketch-top surface-2">
       <button className={`sketch-layers-btn${layersOpen ? ' is-on' : ''}`} aria-expanded={layersOpen} title={t('Capas')} aria-label={t('Capas')} onClick={onLayers}>
         {LAYERS_ICON}
+      </button>
+      <button className={`sketch-trace-btn${traceOpen ? ' is-on' : ''}`} aria-expanded={traceOpen} title={t('Calco: una imagen debajo del dibujo')} aria-label={t('Calco')} onClick={onTrace}>
+        {TRACE_ICON}
       </button>
       <button title={`${t(GRID_NAME[grid])} · ${t('toca para cambiar')}`} aria-label={t(GRID_NAME[grid])} onClick={() => onGrid(NEXT_GRID[grid])}>
         {GRID_ICON[grid]}

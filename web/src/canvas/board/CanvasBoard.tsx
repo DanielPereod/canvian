@@ -30,13 +30,13 @@ import '@xyflow/react/dist/base.css';
 import { ulid } from 'ulidx';
 import type { NoteRow } from '../../api';
 import { fileExt, fileSize, openFile, uploadMedia } from '../media';
-import { BASE_LAYER, boardIds, shownDrawings, boardText, groupAround, inside, layersOf, mergeBoards, parseBoard, type Board, type BoardNode, type Grid, type Layer } from './board';
+import { BASE_LAYER, boardIds, shownDrawings, boardText, groupAround, inside, layersOf, mergeBoards, parseBoard, type Board, type BoardNode, type Grid, type Layer, type Trace } from './board';
 import { cleanDrawings, constrain, drawPaint, drawingBox, fontSize, insideLasso, isDrawColor, recognize, splitPen, strokeDiameter, tidy, transform, translate, type Affine, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
 import { DrawBar, DrawLayer, type Typing } from './Draw';
 import { StrokeSync, draftSender } from './strokes';
 import { StrokeCanvas, type LiveInk } from './StrokeCanvas';
 import { StrokeIndex, colorReader, inkBox, paintInk } from './paint';
-import { LassoBox, LayersPanel } from './SketchLayers';
+import { LassoBox, LayersPanel, TraceBoxes, TraceLayer, TracePanel } from './SketchLayers';
 import { SKETCH_COLORS, SKETCH_ICON, SketchTop, SketchTray, SketchWheel, loadSketch, saveSketch, slotStyle, type SketchPrefs } from './Sketch';
 import { onLive } from '../../live';
 import { BoardNav } from './BoardNav';
@@ -317,9 +317,9 @@ const BoardGrid = ({ grid }: { grid?: Grid }) =>
     <Background variant={BackgroundVariant.Dots} gap={28} size={1.2} className="board-dots" />
   ) : null;
 
-// Lo del lienzo que no son tarjetas ni dibujos: las capas y el fondo.
-type Meta = { layers?: Layer[]; grid?: Grid };
-const metaOf = (b: Board): Meta => ({ ...(b.layers ? { layers: b.layers } : {}), ...(b.grid ? { grid: b.grid } : {}) });
+// Lo del lienzo que no son tarjetas ni dibujos: las capas, el fondo y los calcos.
+type Meta = { layers?: Layer[]; grid?: Grid; traces?: Trace[] };
+const metaOf = (b: Board): Meta => ({ ...(b.layers ? { layers: b.layers } : {}), ...(b.grid ? { grid: b.grid } : {}), ...(b.traces ? { traces: b.traces } : {}) });
 
 const fromFlow = (nodes: Node<Data>[], edges: Edge[], drawings: Drawing[], meta: Meta = {}): Board => ({
   type: 'canvas',
@@ -341,6 +341,7 @@ const fromFlow = (nodes: Node<Data>[], edges: Edge[], drawings: Drawing[], meta:
   ...(drawings.length ? { drawings } : {}),
   ...(meta.layers?.length ? { layers: meta.layers } : {}),
   ...(meta.grid ? { grid: meta.grid } : {}),
+  ...(meta.traces?.length ? { traces: meta.traces } : {}),
 });
 
 // Un paso de deshacer: las tarjetas y flechas en JSON y los dibujos tal cual
@@ -902,7 +903,48 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   useMemo(() => inkIndex.setLayers(layers), [inkIndex, layers]);
   const [activePick, setActiveLayer] = useState<string | null>(null);
   const activeLayer = activePick && layers.some((l) => l.id === activePick) ? activePick : layers[layers.length - 1].id;
-  const [layersOpen, setLayersOpen] = useState(false);
+  const [layersOpen, setLayersOpenState] = useState(false);
+  // Calco: imágenes debajo del dibujo (solo se ven en el modo dibujo).
+  const [traceOpen, setTraceOpenState] = useState(false);
+  const setLayersOpen = (v: boolean | ((o: boolean) => boolean)) => {
+    setLayersOpenState(v);
+    setTraceOpenState(false);
+  };
+  const setTraceOpen = (v: boolean | ((o: boolean) => boolean)) => {
+    setTraceOpenState(v);
+    setLayersOpenState(false);
+  };
+  const traces = meta.traces ?? [];
+  const setTraces = (next: Trace[]) => setMeta((m) => ({ ...m, traces: next.length ? next : undefined }));
+  const [traceBusy, setTraceBusy] = useState(false);
+  const addTrace = (file: File) => {
+    setTraceBusy(true);
+    uploadMedia([file])
+      .then(([m]) => {
+        const src = String(m.attrs.src);
+        const img = new Image();
+        img.onload = () => {
+          // Centrada en lo que se ve, ocupando como mucho dos tercios.
+          const r = host.current!.getBoundingClientRect();
+          const z = flow.getZoom();
+          const k = Math.min(1, ((r.width * 0.66) / z) / img.naturalWidth, ((r.height * 0.66) / z) / img.naturalHeight);
+          const w = Math.round(img.naturalWidth * k);
+          const h = Math.round(img.naturalHeight * k);
+          const c = flow.screenToFlowPosition({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+          setMeta((mm) => ({ ...mm, traces: [...(mm.traces ?? []), { id: ulid(), src, x: Math.round(c.x - w / 2), y: Math.round(c.y - h / 2), w, h, opacity: 0.5 }] }));
+          setTraceBusy(false);
+        };
+        img.onerror = () => {
+          setTraceBusy(false);
+          onError(new Error(t('No se ha podido abrir la imagen')));
+        };
+        img.src = src;
+      })
+      .catch((e) => {
+        setTraceBusy(false);
+        onError(e);
+      });
+  };
   const layerTag = (): { layer?: string } => (sketch && activeLayer !== BASE_LAYER ? { layer: activeLayer } : {});
   const setLayers = (next: Layer[]) => setMeta((m) => ({ ...m, layers: next }));
   const addLayer = () => {
@@ -1122,12 +1164,14 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   const typingRef = useRef<Typing | null>(null);
   const gesture = useRef<{
     pointer: number;
-    kind: 'draw' | 'erase' | 'cut' | 'move' | 'lasso' | 'xform';
+    kind: 'draw' | 'erase' | 'cut' | 'move' | 'lasso' | 'xform' | 'trace';
     // El trazo se ha enderezado (ver straighten): una línea sigue al lápiz; lo cerrado, no.
     snapped?: 'line' | 'closed';
     // El lazo que se va dibujando (x, y, x, y…) y, al mover lo elegido, cómo.
     poly?: number[];
     xf?: { h: 'move' | 'scale' | 'rotate'; box: { minX: number; minY: number; maxX: number; maxY: number } };
+    // Al mover o escalar una imagen de calco: cuál y cómo estaba.
+    tr?: { h: 'move' | 'scale'; orig: Trace };
     start: { x: number; y: number };
     client: { x: number; y: number };
     orig?: Drawing;
@@ -1353,6 +1397,23 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     if (tool === 'box') return onBoxDown(e);
     if (!drawing) return;
     const target = e.target as HTMLElement;
+    // Una imagen de calco sin fijar: arrastrarla la mueve; su esquina, la escala.
+    const traceEl = sketch && !pointers.current.size ? target.closest<HTMLElement>('.trace-box') : null;
+    const traceOrig = traceEl && traces.find((x) => x.id === traceEl.dataset.trace);
+    if (traceEl && traceOrig && !(e.pointerType === 'mouse' && e.button !== 0)) {
+      e.stopPropagation();
+      e.preventDefault();
+      host.current!.setPointerCapture(e.pointerId);
+      if (e.pointerType !== 'pen') pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      gesture.current = {
+        pointer: e.pointerId,
+        kind: 'trace',
+        start: toFlowPoint(e),
+        client: { x: e.clientX, y: e.clientY },
+        tr: { h: (target.closest<HTMLElement>('[data-h]')?.dataset.h as 'move' | 'scale') ?? 'move', orig: traceOrig },
+      };
+      return;
+    }
     // Lo elegido con el lazo: arrastrarlo lo mueve; sus asas, lo escalan o giran.
     const handle = tool === 'lasso' && lassoBox && !pointers.current.size ? (target.closest<HTMLElement>('.lasso-box, .lasso-h')?.dataset.h as 'move' | 'scale' | 'rotate' | undefined) : undefined;
     if (handle && !(e.pointerType === 'mouse' && e.button !== 0)) {
@@ -1560,6 +1621,19 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       lassoPath.current?.setAttribute('d', `M${poly.map((v) => v.toFixed(1)).join(' ')}Z`);
       return;
     }
+    if (g.kind === 'trace') {
+      const p = toFlowPoint(e);
+      const o = g.tr!.orig;
+      const next =
+        g.tr!.h === 'move'
+          ? { ...o, x: Math.round(o.x + p.x - g.start.x), y: Math.round(o.y + p.y - g.start.y) }
+          : (() => {
+              const k = Math.max(0.05, (p.x - o.x + (p.y - o.y)) / (o.w + o.h));
+              return { ...o, w: Math.round(o.w * k), h: Math.round(o.h * k) };
+            })();
+      setMeta((m) => ({ ...m, traces: (m.traces ?? []).map((x) => (x.id === o.id ? next : x)) }));
+      return;
+    }
     if (g.kind === 'xform') {
       const p = toFlowPoint(e);
       const { h, box } = g.xf!;
@@ -1672,6 +1746,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       setLassoBusy(false);
       return;
     }
+    if (g.kind === 'trace') return;
     if (g.kind === 'erase') {
       const gone = erasingRef.current;
       if (gone.size) setDrawings((ds) => ds.filter((d) => !gone.has(d.id)));
@@ -2051,6 +2126,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       >
         <BoardGrid grid={meta.grid} />
         <BoardNav hasNodes={nodes.length > 0} />
+        {sketch && traces.length > 0 && <TraceLayer traces={traces} />}
         <StrokeCanvas ref={liveInk} index={inkIndex} drawings={drawings} erasing={erasing} drafting={!!draft} ghosts={ghostList} layersKey={layersKey} />
         <ViewportPortal>
           <svg className="lasso-path" aria-hidden>
@@ -2081,11 +2157,15 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
             onPenOnly={penSeen || TOUCH_SCREEN ? setPenOnly : undefined}
             layersOpen={layersOpen}
             onLayers={() => setLayersOpen((o) => !o)}
+            traceOpen={traceOpen}
+            onTrace={() => setTraceOpen((o) => !o)}
             grid={meta.grid ?? 'dots'}
             onGrid={(g) => setMeta((m) => ({ ...m, grid: g === 'dots' ? undefined : g }))}
             onExport={drawings.length ? exportPng : undefined}
             onExit={() => toggleSketch(false)}
           />
+          {traceOpen && <TracePanel traces={traces} busy={traceBusy} onAdd={addTrace} onChange={setTraces} onClose={() => setTraceOpen(false)} />}
+          {traceOpen && <TraceBoxes traces={traces} />}
           {layersOpen && (
             <LayersPanel
               layers={layers}
