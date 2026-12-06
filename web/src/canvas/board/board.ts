@@ -25,6 +25,21 @@ export type Board = { type: 'canvas'; nodes: BoardNode[]; edges: BoardEdge[]; dr
 export const BASE_LAYER = 'base';
 export const layersOf = (b: { layers?: Layer[] }): Layer[] => (b.layers?.length ? b.layers : [{ id: BASE_LAYER, name: 'Capa 1' }]);
 
+/** Lo dibujado que se ve, capa a capa (sin las escondidas): para lo que se pinta en SVG. */
+export function shownDrawings(b: Board): Drawing[] {
+  const list = b.drawings ?? [];
+  if (!b.layers?.length) return list;
+  const rank = new Map(b.layers.map((l, i) => [l.id, i]));
+  const first = rank.has(BASE_LAYER) ? BASE_LAYER : b.layers[0].id;
+  const hidden = new Set(b.layers.filter((l) => l.hidden).map((l) => l.id));
+  const of = (d: Drawing) => (rank.has(d.layer ?? BASE_LAYER) ? (d.layer ?? BASE_LAYER) : first);
+  return list
+    .map((d, i) => ({ d, i, l: of(d) }))
+    .filter((x) => !hidden.has(x.l))
+    .sort((x, y) => rank.get(x.l)! - rank.get(y.l)! || x.i - y.i)
+    .map((x) => x.d);
+}
+
 function cleanLayers(v: unknown): Layer[] {
   if (!Array.isArray(v)) return [];
   const seen = new Set<string>();

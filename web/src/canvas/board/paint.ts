@@ -63,9 +63,15 @@ export class StrokeIndex {
     this.locked = new Set(layers.filter((l) => l.locked).map((l) => l.id));
     this.alpha = new Map(layers.filter((l) => l.opacity !== undefined).map((l) => [l.id, l.opacity!]));
   }
-  /** La capa de un dibujo (una que ya no existe cuenta como la primera). */
+  /** La capa de un dibujo (sin ninguna, `base`; si ya no existe, la primera). */
   layerOf(d: Drawing) {
-    return d.layer && this.rank.has(d.layer) ? d.layer : this.first;
+    const l = d.layer ?? BASE_LAYER;
+    return this.rank.has(l) ? l : this.first;
+  }
+  /** Lo que hay que pintar, en orden: capa a capa, sin las escondidas. */
+  visible(list: Drawing[]) {
+    if (this.rank.size < 2 && !this.hidden.size) return list;
+    return list.filter((d) => this.shows(d)).sort((a, b) => this.rank.get(this.layerOf(a))! - this.rank.get(this.layerOf(b))! || this.order.get(a.id)! - this.order.get(b.id)!);
   }
   shows(d: Drawing) {
     return !this.hidden.has(this.layerOf(d));

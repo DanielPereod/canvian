@@ -1,0 +1,264 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useStore } from '@xyflow/react';
+import { t } from '../../i18n';
+import { drawPaint, type DrawColor } from './draw';
+import type { Grid, Layer } from './board';
+import { SKETCH_COLORS } from './Sketch';
+
+// Las capas, el lazo, el fondo y exportar del modo dibujo.
+
+const icon = (children: ReactNode, size = 16) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    {children}
+  </svg>
+);
+export const LAYERS_ICON = icon(
+  <>
+    <path d="M12 4 3.5 8.5 12 13l8.5-4.5z" />
+    <path d="M3.5 12.5 12 17l8.5-4.5M3.5 16.5 12 21l8.5-4.5" />
+  </>,
+  18,
+);
+const EYE = icon(
+  <>
+    <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+    <circle cx="12" cy="12" r="2.8" />
+  </>,
+);
+const EYE_OFF = icon(
+  <>
+    <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" opacity=".45" />
+    <path d="M4 4l16 16" />
+  </>,
+);
+const LOCK = icon(
+  <>
+    <rect x="5.5" y="10.5" width="13" height="9" rx="1.6" />
+    <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
+  </>,
+);
+const UNLOCK = icon(
+  <>
+    <rect x="5.5" y="10.5" width="13" height="9" rx="1.6" opacity=".45" />
+    <path d="M8.5 10.5V8a3.5 3.5 0 0 1 6.8-1.2" opacity=".45" />
+  </>,
+);
+const UP = icon(<path d="M7 14l5-5 5 5" />);
+const DOWN = icon(<path d="M7 10l5 5 5-5" />);
+const TRASH = icon(<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" />);
+const PLUS = icon(<path d="M12 5v14M5 12h14" />);
+export const LASSO_ICON = icon(
+  <>
+    <path d="M7.5 15.5C4.5 14.3 3 12.5 3 10.5 3 6.9 7 4 12 4s9 2.9 9 6.5S17 17 12 17c-1 0-2-.1-2.8-.3" strokeDasharray="2.6 2.2" />
+    <path d="M8 14.5c-1.3.8-1.5 2.4-.4 3.3 1 .8 2.4.4 2.7-.8" />
+  </>,
+  18,
+);
+export const GRID_ICON: Record<Grid, ReactNode> = {
+  dots: icon(
+    <>
+      {[6, 12, 18].flatMap((x) => [6, 12, 18].map((y) => <circle key={`${x}-${y}`} cx={x} cy={y} r=".9" fill="currentColor" stroke="none" />))}
+    </>,
+    18,
+  ),
+  lines: icon(<path d="M4 8.5h16M4 15.5h16M8.5 4v16M15.5 4v16" />, 18),
+  none: icon(<rect x="4.5" y="4.5" width="15" height="15" rx="2" />, 18),
+};
+export const GRID_NAME: Record<Grid, string> = { dots: 'Fondo de puntos', lines: 'Fondo cuadriculado', none: 'Fondo liso' };
+export const EXPORT_ICON = icon(
+  <>
+    <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5" />
+    <path d="M4.5 16v3.5h15V16" />
+  </>,
+  18,
+);
+
+// ── Capas ────────────────────────────────────────────────────────────
+
+type LayersProps = {
+  layers: Layer[];
+  active: string;
+  counts: Map<string, number>;
+  onActive: (id: string) => void;
+  onChange: (layers: Layer[]) => void;
+  onAdd: () => void;
+  onDelete: (id: string) => void;
+  onClose: () => void;
+};
+
+export function LayersPanel({ layers, active, counts, onActive, onChange, onAdd, onDelete, onClose }: LayersProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const set = (id: string, patch: Partial<Layer>) =>
+    onChange(
+      layers.map((l) => {
+        if (l.id !== id) return l;
+        const next = { ...l, ...patch };
+        if (!next.hidden) delete next.hidden;
+        if (!next.locked) delete next.locked;
+        if (next.opacity === undefined || next.opacity >= 1) delete next.opacity;
+        return next;
+      }),
+    );
+  const move = (i: number, by: number) => {
+    const j = i + by;
+    if (j < 0 || j >= layers.length) return;
+    const next = layers.slice();
+    [next[i], next[j]] = [next[j], next[i]];
+    onChange(next);
+  };
+  useEffect(() => {
+    const away = (e: PointerEvent) => {
+      const el = e.target as HTMLElement;
+      if (ref.current?.contains(el) || el.closest?.('.sketch-layers-btn')) return;
+      onClose();
+      if (!el.closest?.('.sketch-ui')) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('pointerdown', away, true);
+    return () => window.removeEventListener('pointerdown', away, true);
+  }, [onClose]);
+  const cur = layers.find((l) => l.id === active);
+  return (
+    <div ref={ref} className="sketch-layers surface-2" role="dialog" aria-label={t('Capas')}>
+      <header>
+        <strong>{t('Capas')}</strong>
+        <button title={t('Nueva capa')} aria-label={t('Nueva capa')} onClick={onAdd}>
+          {PLUS}
+        </button>
+      </header>
+      <ol>
+        {layers
+          .map((l, i) => ({ l, i }))
+          .reverse()
+          .map(({ l, i }) => (
+            <li key={l.id} className={`${l.id === active ? 'is-on' : ''}${l.hidden ? ' is-hidden' : ''}`} onClick={() => onActive(l.id)}>
+              <button className="sketch-layer-eye" title={l.hidden ? t('Enseñar') : t('Esconder')} aria-pressed={!l.hidden} onClick={(e) => (e.stopPropagation(), set(l.id, { hidden: !l.hidden }))}>
+                {l.hidden ? EYE_OFF : EYE}
+              </button>
+              {renaming === l.id ? (
+                <input
+                  autoFocus
+                  defaultValue={l.name}
+                  maxLength={80}
+                  onClick={(e) => e.stopPropagation()}
+                  onBlur={(e) => {
+                    set(l.id, { name: e.target.value.trim() || l.name });
+                    setRenaming(null);
+                  }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                    if (e.key === 'Escape') setRenaming(null);
+                  }}
+                />
+              ) : (
+                <span className="sketch-layer-name" title={t('Doble toque para cambiar el nombre')} onDoubleClick={() => setRenaming(l.id)}>
+                  {l.name}
+                  <small>{counts.get(l.id) ?? 0}</small>
+                </span>
+              )}
+              <button className="sketch-layer-lock" title={l.locked ? t('Desbloquear') : t('Bloquear')} aria-pressed={!!l.locked} onClick={(e) => (e.stopPropagation(), set(l.id, { locked: !l.locked }))}>
+                {l.locked ? LOCK : UNLOCK}
+              </button>
+            </li>
+          ))}
+      </ol>
+      {cur && (
+        <footer>
+          <label className="sketch-range">
+            <span>{t('Opacidad')}</span>
+            <input type="range" min={5} max={100} value={Math.round((cur.opacity ?? 1) * 100)} onChange={(e) => set(cur.id, { opacity: Number(e.target.value) / 100 })} />
+            <output>{Math.round((cur.opacity ?? 1) * 100)} %</output>
+          </label>
+          <div className="sketch-layer-actions">
+            <button title={t('Subir')} aria-label={t('Subir')} disabled={layers[layers.length - 1].id === cur.id} onClick={() => move(layers.indexOf(cur), 1)}>
+              {UP}
+            </button>
+            <button title={t('Bajar')} aria-label={t('Bajar')} disabled={layers[0].id === cur.id} onClick={() => move(layers.indexOf(cur), -1)}>
+              {DOWN}
+            </button>
+            <button onClick={() => setRenaming(cur.id)}>{t('Renombrar')}</button>
+            <button className="is-danger" title={t('Borrar la capa y lo que tiene')} aria-label={t('Borrar capa')} disabled={layers.length < 2} onClick={() => onDelete(cur.id)}>
+              {TRASH}
+            </button>
+          </div>
+        </footer>
+      )}
+    </div>
+  );
+}
+
+// ── Lo elegido con el lazo: mover, escalar, girar y sus acciones ─────
+
+export type LassoHandle = 'move' | 'scale' | 'rotate';
+type LassoProps = {
+  box: { minX: number; minY: number; maxX: number; maxY: number };
+  count: number;
+  layers: Layer[];
+  layer: string | null;
+  busy: boolean;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onColor: (c: DrawColor) => void;
+  onLayer: (id: string) => void;
+};
+
+export function LassoBox({ box, count, layers, layer, busy, onDuplicate, onDelete, onColor, onLayer }: LassoProps) {
+  const [tx, ty, zoom] = useStore((s) => s.transform);
+  const [colors, setColors] = useState(false);
+  const x = box.minX * zoom + tx;
+  const y = box.minY * zoom + ty;
+  const w = (box.maxX - box.minX) * zoom;
+  const h = (box.maxY - box.minY) * zoom;
+  return (
+    <>
+      <div className="lasso-box" data-h="move" style={{ left: x - 6, top: y - 6, width: w + 12, height: h + 12 }}>
+        <span className="lasso-h is-scale" data-h="scale" title={t('Cambiar el tamaño')} />
+        <span className="lasso-h is-rotate" data-h="rotate" title={t('Girar (con Mayúsculas, de 15 en 15°)')} />
+      </div>
+      {!busy && (
+        // Debajo de lo elegido (encima, el asa de girar); si no cabe, arriba.
+        <div className="lasso-bar surface-2" style={{ left: x + w / 2, top: y + h + 70 < window.innerHeight - 120 ? y + h + 18 : Math.max(56, y - 100) }}>
+          <span className="lasso-count">{count}</span>
+          <button onClick={onDuplicate}>{t('Duplicar')}</button>
+          <span className="lasso-colors">
+            <button className={colors ? 'is-on' : ''} onClick={() => setColors((c) => !c)}>
+              {t('Color')}
+            </button>
+            {colors && (
+              <span className="lasso-swatches surface-2">
+                {SKETCH_COLORS.map((c) => {
+                  const p = drawPaint(c);
+                  return (
+                    <button key={c} className={`draw-swatch ${p.cls}`} style={p.style} title={c === 'ink' ? t('Tinta') : c} onClick={() => (onColor(c), setColors(false))}>
+                      <span />
+                    </button>
+                  );
+                })}
+              </span>
+            )}
+          </span>
+          {layers.length > 1 && (
+            <select value={layer ?? ''} title={t('Pasar a otra capa')} onChange={(e) => e.target.value && onLayer(e.target.value)}>
+              {layer === null && <option value="">{t('Varias capas')}</option>}
+              {layers
+                .slice()
+                .reverse()
+                .map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+            </select>
+          )}
+          <button className="is-danger" onClick={onDelete}>
+            {t('Borrar')}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

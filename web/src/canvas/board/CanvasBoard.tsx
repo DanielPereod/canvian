@@ -30,12 +30,13 @@ import '@xyflow/react/dist/base.css';
 import { ulid } from 'ulidx';
 import type { NoteRow } from '../../api';
 import { fileExt, fileSize, openFile, uploadMedia } from '../media';
-import { boardIds, boardText, groupAround, inside, mergeBoards, parseBoard, type Board, type BoardNode } from './board';
-import { cleanDrawings, constrain, drawingBox, fontSize, isDrawColor, splitPen, strokeDiameter, tidy, translate, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
+import { BASE_LAYER, boardIds, shownDrawings, boardText, groupAround, inside, layersOf, mergeBoards, parseBoard, type Board, type BoardNode, type Grid, type Layer } from './board';
+import { cleanDrawings, constrain, drawingBox, fontSize, insideLasso, isDrawColor, recognize, splitPen, strokeDiameter, tidy, transform, translate, type Affine, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
 import { DrawBar, DrawLayer, type Typing } from './Draw';
 import { StrokeSync, draftSender } from './strokes';
 import { StrokeCanvas, type LiveInk } from './StrokeCanvas';
-import { StrokeIndex, inkBox } from './paint';
+import { StrokeIndex, colorReader, inkBox, paintInk } from './paint';
+import { LassoBox, LayersPanel } from './SketchLayers';
 import { SKETCH_ICON, SketchTop, SketchTray, SketchWheel, loadSketch, saveSketch, slotStyle, type SketchPrefs } from './Sketch';
 import { onLive } from '../../live';
 import { BoardNav } from './BoardNav';
@@ -308,7 +309,19 @@ const toFlow = (b: Board) => {
   return { nodes, edges };
 };
 
-const fromFlow = (nodes: Node<Data>[], edges: Edge[], drawings: Drawing[]): Board => ({
+// El fondo del lienzo: puntos (lo de siempre), cuadrícula o liso.
+const BoardGrid = ({ grid }: { grid?: Grid }) =>
+  grid === 'lines' ? (
+    <Background variant={BackgroundVariant.Lines} gap={28} lineWidth={0.5} className="board-lines" />
+  ) : grid !== 'none' ? (
+    <Background variant={BackgroundVariant.Dots} gap={28} size={1.2} className="board-dots" />
+  ) : null;
+
+// Lo del lienzo que no son tarjetas ni dibujos: las capas y el fondo.
+type Meta = { layers?: Layer[]; grid?: Grid };
+const metaOf = (b: Board): Meta => ({ ...(b.layers ? { layers: b.layers } : {}), ...(b.grid ? { grid: b.grid } : {}) });
+
+const fromFlow = (nodes: Node<Data>[], edges: Edge[], drawings: Drawing[], meta: Meta = {}): Board => ({
   type: 'canvas',
   nodes: nodes.map((n): BoardNode => {
     const base = {
@@ -326,6 +339,8 @@ const fromFlow = (nodes: Node<Data>[], edges: Edge[], drawings: Drawing[]): Boar
   }),
   edges: edges.map((e) => ({ id: e.id, fromNode: e.source, toNode: e.target, ...(e.markerEnd ? {} : { toEnd: 'none' as const }) })),
   ...(drawings.length ? { drawings } : {}),
+  ...(meta.layers?.length ? { layers: meta.layers } : {}),
+  ...(meta.grid ? { grid: meta.grid } : {}),
 });
 
 // Un paso de deshacer: las tarjetas y flechas en JSON y los dibujos tal cual
@@ -339,7 +354,7 @@ const sameSnap = (a: Snap, b: Snap) => a.cards === b.cards && sameList(a.drawing
 const normalJson = (bodyJson: string | null) => {
   const b = parseBoard(bodyJson);
   const f = toFlow(b);
-  return savedJson(fromFlow(f.nodes, f.edges, []), !!b.drawn);
+  return savedJson(fromFlow(f.nodes, f.edges, [], metaOf(b)), !!b.drawn);
 };
 const savedJson = (b: Board, drawn: boolean) => JSON.stringify({ ...b, ...(drawn ? { drawn: true } : {}) });
 
@@ -426,6 +441,10 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   const [nodes, setNodes] = useState<Node<Data>[]>(initial.nodes);
   const [edges, setEdges] = useState<Edge[]>(initial.edges);
   const [drawings, setDrawings] = useState<Drawing[]>([]);
+  // Las capas y el fondo (se guardan con las tarjetas).
+  const [meta, setMeta] = useState<Meta>(() => metaOf(initialBoard));
+  const metaRef = useRef(meta);
+  metaRef.current = meta;
   const flow = useReactFlow();
   const store = useStoreApi();
   const host = useRef<HTMLDivElement>(null);
@@ -446,7 +465,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   // Las tarjetas y flechas, en el JSON que se guarda; los dibujos van aparte,
   // trazo a trazo (ver strokes.ts), y para deshacer se guardan tal cual (sin
   // pasarlos a texto: con miles de trazos serían megas en cada paso).
-  const cardsJson = JSON.stringify(fromFlow(nodes, edges, []));
+  const cardsJson = JSON.stringify(fromFlow(nodes, edges, [], meta));
   const snapNow: Snap = { cards: cardsJson, drawings };
   const bodyText = boardText({ ...fromFlow(nodes, edges, []), drawings: drawings.filter((d) => d.kind === 'text') }, byId);
   const lastText = useRef(note.bodyText ?? '');
@@ -473,7 +492,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     }
     // Cada trazo es un paso de deshacer al momento; lo demás (arrastrar
     // tarjetas, escribir) cuenta al dejar de tocar.
-    if (!sameList(drawings, lastDrawn.current) && gesture.current?.kind !== 'move' && gesture.current?.kind !== 'cut') record(json);
+    if (!sameList(drawings, lastDrawn.current) && gesture.current?.kind !== 'move' && gesture.current?.kind !== 'cut' && gesture.current?.kind !== 'xform') record(json);
     lastDrawn.current = drawings;
     const save = savedJson(board, drawings.length > 0);
     const text = bodyText;
@@ -511,12 +530,14 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     setRemote(null);
     const localNodes = flow.getNodes() as Node<Data>[];
     const localEdges = flow.getEdges();
-    const local = fromFlow(localNodes, localEdges, []);
+    const local = fromFlow(localNodes, localEdges, [], metaRef.current);
     const theirs = { ...parseBoard(remote), drawings: undefined };
     const merged = mergeBoards(parseBoard(base.current), local, theirs, known.current);
     base.current = synced.current = remote;
     for (const id of boardIds(theirs)) known.current.add(id);
     if (JSON.stringify(merged) === JSON.stringify(local)) return;
+    const m = metaOf(merged);
+    if (JSON.stringify(m) !== JSON.stringify(metaRef.current)) setMeta(m);
     // Lo que no ha cambiado se queda tal cual (con su selección y lo que se
     // esté escribiendo en ello).
     const before = new Map(local.nodes.map((n) => [n.id, JSON.stringify(n)]));
@@ -630,7 +651,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   }, [ghosts.size]);
 
   // ── Deshacer y rehacer: cada estado guardado del lienzo es un paso ──
-  const hist = useRef<{ stack: Snap[]; at: number }>({ stack: [{ cards: JSON.stringify(fromFlow(initial.nodes, initial.edges, [])), drawings: [] }], at: 0 });
+  const hist = useRef<{ stack: Snap[]; at: number }>({ stack: [{ cards: JSON.stringify(fromFlow(initial.nodes, initial.edges, [], metaOf(initialBoard))), drawings: [] }], at: 0 });
   const [, setHistTick] = useState(0);
   function record(json: Snap) {
     const h = hist.current;
@@ -641,7 +662,10 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     setHistTick((n) => n + 1);
   }
   const restore = (snap: Snap) => {
-    const f = toFlow(parseBoard(snap.cards));
+    const b = parseBoard(snap.cards);
+    const f = toFlow(b);
+    setMeta(metaOf(b));
+    setLasso(new Set());
     setNodes(f.nodes);
     setEdges(f.edges);
     setDrawings(snap.drawings);
@@ -649,7 +673,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     setMany(new Set());
     setHistTick((n) => n + 1);
   };
-  const current = (): Snap => ({ cards: JSON.stringify(fromFlow(flow.getNodes() as Node<Data>[], flow.getEdges(), [])), drawings: drawingsRef.current });
+  const current = (): Snap => ({ cards: JSON.stringify(fromFlow(flow.getNodes() as Node<Data>[], flow.getEdges(), [], metaRef.current)), drawings: drawingsRef.current });
   const undo = () => {
     commitTyping();
     record(current());
@@ -869,6 +893,184 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   // solo lo que se ve y saber qué hay bajo el dedo, y el trazo en curso.
   const inkIndex = useMemo(() => new StrokeIndex(), []);
   useMemo(() => inkIndex.update(drawings), [inkIndex, drawings]);
+  // Las capas del modo dibujo (sin ninguna creada, una sola) y en la que se dibuja.
+  const layers = useMemo(() => layersOf(meta), [meta]);
+  const layersKey = JSON.stringify(layers);
+  useMemo(() => inkIndex.setLayers(layers), [inkIndex, layers]);
+  const [activePick, setActiveLayer] = useState<string | null>(null);
+  const activeLayer = activePick && layers.some((l) => l.id === activePick) ? activePick : layers[layers.length - 1].id;
+  const [layersOpen, setLayersOpen] = useState(false);
+  const layerTag = (): { layer?: string } => (sketch && activeLayer !== BASE_LAYER ? { layer: activeLayer } : {});
+  const setLayers = (next: Layer[]) => setMeta((m) => ({ ...m, layers: next }));
+  const addLayer = () => {
+    let n = layers.length + 1;
+    while (layers.some((l) => l.name === `${t('Capa')} ${n}`)) n++;
+    const id = ulid();
+    setLayers([...layers, { id, name: `${t('Capa')} ${n}` }]);
+    setActiveLayer(id);
+  };
+  // Borrar una capa se lleva lo que tiene (se puede deshacer).
+  const deleteLayer = (id: string) => {
+    if (layers.length < 2) return;
+    const gone = new Set(drawingsRef.current.filter((d) => inkIndex.layerOf(d) === id).map((d) => d.id));
+    if (gone.size) setDrawings((ds) => ds.filter((d) => !gone.has(d.id)));
+    setLayers(layers.filter((l) => l.id !== id));
+    setLasso(new Set());
+  };
+  const layerCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    if (layersOpen) for (const d of drawings) m.set(inkIndex.layerOf(d), (m.get(inkIndex.layerOf(d)) ?? 0) + 1);
+    return m;
+  }, [drawings, layersOpen, layersKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Los textos de las capas escondidas tampoco se ven.
+  const shownDrawings = useMemo(() => (layers.some((l) => l.hidden) ? drawings.filter((d) => inkIndex.shows(d)) : drawings), [drawings, layersKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // El lazo: lo elegido y su recuadro (en el lienzo).
+  const [lasso, setLassoState] = useState<Set<string>>(new Set());
+  const lassoRef = useRef(lasso);
+  const setLasso = (next: Set<string>) => {
+    if (!next.size && !lassoRef.current.size) return;
+    lassoRef.current = next;
+    setLassoState(next);
+  };
+  const [lassoBusy, setLassoBusy] = useState(false);
+  const lassoPath = useRef<SVGPathElement>(null);
+  const lassoList = useMemo(() => (lasso.size ? drawings.filter((d) => lasso.has(d.id)) : []), [drawings, lasso]);
+  const lassoBox = useMemo(() => {
+    if (!lassoList.length) return null;
+    const b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    for (const d of lassoList) {
+      const x = d.kind === 'text' ? (({ x, y, w, h }) => ({ minX: x, minY: y, maxX: x + w, maxY: y + h }))(drawingBox(d)) : inkBox(d);
+      b.minX = Math.min(b.minX, x.minX);
+      b.minY = Math.min(b.minY, x.minY);
+      b.maxX = Math.max(b.maxX, x.maxX);
+      b.maxY = Math.max(b.maxY, x.maxY);
+    }
+    return b;
+  }, [lassoList]);
+  const lassoLayer = lassoList.length && lassoList.every((d) => inkIndex.layerOf(d) === inkIndex.layerOf(lassoList[0])) ? inkIndex.layerOf(lassoList[0]) : null;
+  const lassoEdit = (f: (d: Drawing) => Drawing) => setDrawings((ds) => ds.map((d) => (lassoRef.current.has(d.id) ? f(d) : d)));
+  const lassoDuplicate = () => {
+    const copies = drawingsRef.current.filter((d) => lassoRef.current.has(d.id)).map((d) => tidy(translate({ ...d, id: ulid() }, 24, 24)));
+    setDrawings((ds) => [...ds, ...copies]);
+    setLasso(new Set(copies.map((d) => d.id)));
+  };
+  const lassoDelete = () => {
+    const gone = lassoRef.current;
+    setDrawings((ds) => ds.filter((d) => !gone.has(d.id)));
+    setLasso(new Set());
+  };
+
+  // Enderezar: con el lápiz quieto un momento al final del trazo, lo dibujado
+  // se vuelve una línea, un rectángulo o una elipse limpios.
+  const hold = useRef<{ x: number; y: number; timer: number } | null>(null);
+  const stopHold = () => {
+    if (hold.current) clearTimeout(hold.current.timer);
+    hold.current = null;
+  };
+  const armHold = (x: number, y: number) => {
+    stopHold();
+    hold.current = { x, y, timer: window.setTimeout(straighten, 500) };
+  };
+  function straighten() {
+    hold.current = null;
+    const g = gesture.current;
+    const d = draftRef.current;
+    if (!g || g.kind !== 'draw' || g.snapped || !d || d.kind !== 'pen') return;
+    const r = recognize(d.pts);
+    if (!r) return;
+    const w = strokeDiameter(d) * (d.brush === 'marker' || d.brush === 'highlighter' ? 1 : 0.7);
+    const shape: Drawing = {
+      id: d.id,
+      kind: r.kind,
+      x1: r.x1,
+      y1: r.y1,
+      x2: r.x2,
+      y2: r.y2,
+      seed: 1,
+      clean: 1,
+      w: Math.max(0.5, Math.round(w * 10) / 10),
+      ...(d.op !== undefined && d.op < 1 ? { op: d.op } : {}),
+      color: d.color,
+      size: d.size,
+      ...(d.layer ? { layer: d.layer } : {}),
+    };
+    g.snapped = r.kind === 'line' ? 'line' : 'closed';
+    draftRef.current = shape;
+    liveInk.current?.draw(shape);
+    drafts.update(shape);
+  }
+
+  /** Lo dibujado (lo que se ve) como imagen PNG. */
+  const exportPng = () => {
+    const list = inkIndex.visible(drawingsRef.current);
+    if (!list.length || !host.current) return;
+    const b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    const ctx0 = document.createElement('canvas').getContext('2d')!;
+    for (const d of list) {
+      let x = inkBox(d);
+      if (d.kind === 'text') {
+        const fs = fontSize(d.size);
+        ctx0.font = `${fs}px ${getComputedStyle(host.current).fontFamily}`;
+        const lines = d.text.split('\n');
+        x = { minX: d.x, minY: d.y, maxX: d.x + Math.max(...lines.map((l) => ctx0.measureText(l).width)), maxY: d.y + lines.length * fs * 1.25 };
+      }
+      b.minX = Math.min(b.minX, x.minX);
+      b.minY = Math.min(b.minY, x.minY);
+      b.maxX = Math.max(b.maxX, x.maxX);
+      b.maxY = Math.max(b.maxY, x.maxY);
+    }
+    const pad = 32;
+    const w = b.maxX - b.minX + pad * 2;
+    const h = b.maxY - b.minY + pad * 2;
+    const scale = Math.min(2, 8000 / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(w * scale);
+    canvas.height = Math.ceil(h * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    // El fondo del tema, para que la tinta se vea como en pantalla.
+    let bg = 'transparent';
+    for (let el: HTMLElement | null = host.current; el && (bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)'); el = el.parentElement) bg = getComputedStyle(el).backgroundColor;
+    if (bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') bg = getComputedStyle(document.body).backgroundColor;
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(scale, 0, 0, scale, (pad - b.minX) * scale, (pad - b.minY) * scale);
+    const colors = colorReader(host.current);
+    const font = getComputedStyle(host.current).fontFamily;
+    // Capa a capa, con los textos en su sitio.
+    let run: Drawing[] = [];
+    const flushRun = () => {
+      paintInk(ctx, run, colors.of, scale, undefined, inkIndex.alphaOf);
+      run = [];
+    };
+    for (const d of list) {
+      if (d.kind !== 'text') {
+        run.push(d);
+        continue;
+      }
+      flushRun();
+      const fs = fontSize(d.size);
+      ctx.globalAlpha = inkIndex.alphaOf(d);
+      ctx.fillStyle = colors.of(d);
+      ctx.font = `${fs}px ${font}`;
+      ctx.textBaseline = 'top';
+      d.text.split('\n').forEach((line, i) => ctx.fillText(line, d.x, d.y + i * fs * 1.25));
+      ctx.globalAlpha = 1;
+    }
+    flushRun();
+    colors.dispose();
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(note.title ?? '').trim().replace(/[\\/:*?"<>|]+/g, '-') || t('Dibujo')}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    }, 'image/png');
+  };
   const liveInk = useRef<LiveInk>(null);
   /** El trazo (no texto) que hay bajo un punto de la pantalla, el de encima. */
   const inkAt = (e: { clientX: number; clientY: number }) => {
@@ -884,7 +1086,12 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   const typingRef = useRef<Typing | null>(null);
   const gesture = useRef<{
     pointer: number;
-    kind: 'draw' | 'erase' | 'cut' | 'move';
+    kind: 'draw' | 'erase' | 'cut' | 'move' | 'lasso' | 'xform';
+    // El trazo se ha enderezado (ver straighten): una línea sigue al lápiz; lo cerrado, no.
+    snapped?: 'line' | 'closed';
+    // El lazo que se va dibujando (x, y, x, y…) y, al mover lo elegido, cómo.
+    poly?: number[];
+    xf?: { h: 'move' | 'scale' | 'rotate'; box: { minX: number; minY: number; maxX: number; maxY: number } };
     start: { x: number; y: number };
     client: { x: number; y: number };
     orig?: Drawing;
@@ -944,7 +1151,8 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       const rest = ds.filter((d) => d.id !== cur.id);
       if (!text.trim()) return rest;
       const at = ds.findIndex((d) => d.id === cur.id);
-      const d: Drawing = tidy({ id: cur.id, kind: 'text', x: cur.x, y: cur.y, text, color: cur.color, size: cur.size });
+      const old = ds[at];
+      const d: Drawing = tidy({ id: cur.id, kind: 'text', x: cur.x, y: cur.y, text, color: cur.color, size: cur.size, ...(old ? (old.layer ? { layer: old.layer } : {}) : layerTag()) });
       return at < 0 ? [...rest, d] : ds.map((x) => (x.id === cur.id ? d : x));
     });
   }
@@ -963,6 +1171,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     commitTyping();
     setSel(null);
     setTool(next);
+    setLasso(new Set());
     if (next !== 'select' && next !== 'box') deselectNodes();
   };
 
@@ -973,6 +1182,8 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     deselectNodes();
     setSketch(on);
     setTool(on ? 'pen' : 'select');
+    setLasso(new Set());
+    setLayersOpen(false);
     if (!on) setHideCards(false);
   };
 
@@ -1105,6 +1316,24 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     if (tool === 'box') return onBoxDown(e);
     if (!drawing) return;
     const target = e.target as HTMLElement;
+    // Lo elegido con el lazo: arrastrarlo lo mueve; sus asas, lo escalan o giran.
+    const handle = tool === 'lasso' && lassoBox && !pointers.current.size ? (target.closest<HTMLElement>('.lasso-box, .lasso-h')?.dataset.h as 'move' | 'scale' | 'rotate' | undefined) : undefined;
+    if (handle && !(e.pointerType === 'mouse' && e.button !== 0)) {
+      e.stopPropagation();
+      e.preventDefault();
+      host.current!.setPointerCapture(e.pointerId);
+      if (e.pointerType !== 'pen') pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      gesture.current = {
+        pointer: e.pointerId,
+        kind: 'xform',
+        start: toFlowPoint(e),
+        client: { x: e.clientX, y: e.clientY },
+        all: new Map(drawingsRef.current.filter((d) => lassoRef.current.has(d.id)).map((d) => [d.id, d])),
+        xf: { h: handle, box: lassoBox! },
+      };
+      setLassoBusy(true);
+      return;
+    }
     if (target.closest('.draw-ui, .sketch-ui, .board-tools, .board-nav, .draw-textarea')) return;
     e.stopPropagation();
     e.preventDefault();
@@ -1164,14 +1393,26 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       eraseAt(e.clientX, e.clientY);
       return;
     }
+    if (tool === 'lasso') {
+      setLasso(new Set());
+      gesture.current = { ...base, kind: 'lasso', poly: [p.x, p.y] };
+      return;
+    }
+    // En una capa bloqueada no se dibuja; en una escondida, se vuelve a ver.
+    if (sketch) {
+      const l = layers.find((x) => x.id === activeLayer);
+      if (l?.locked) return;
+      if (l?.hidden) setLayers(layers.map((x) => (x.id === l.id ? { ...x, hidden: undefined } : x)));
+    }
     commitTyping();
     gesture.current = { ...base, kind: 'draw' };
     const d: Drawing =
       tool === 'pen'
-        ? { id: ulid(), kind: 'pen', pts: [p.x, p.y, e.pointerType === 'pen' ? e.pressure : 0.5], ...(e.pointerType === 'pen' ? { pr: 1 as const } : {}), ...(sketch ? slotStyle(sketchPrefs.slots[sketchPrefs.active]) : style) }
-        : { id: ulid(), kind: tool as ShapeKind, x1: p.x, y1: p.y, x2: p.x, y2: p.y, seed: Math.floor(Math.random() * 2 ** 31), ...style };
+        ? { id: ulid(), kind: 'pen', pts: [p.x, p.y, e.pointerType === 'pen' ? e.pressure : 0.5], ...(e.pointerType === 'pen' ? { pr: 1 as const } : {}), ...(sketch ? { ...slotStyle(sketchPrefs.slots[sketchPrefs.active]), ...layerTag() } : style) }
+        : { id: ulid(), kind: tool as ShapeKind, x1: p.x, y1: p.y, x2: p.x, y2: p.y, seed: Math.floor(Math.random() * 2 ** 31), ...style, ...layerTag() };
     draftRef.current = d;
     setDraft(d);
+    if (sketch && d.kind === 'pen') armHold(e.clientX, e.clientY);
   };
 
   // Elegir y arrastrar un dibujo con la flecha de seleccionar.
@@ -1242,6 +1483,35 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     }
     const g = gesture.current;
     if (!g || g.pointer !== e.pointerId) return;
+    if (g.kind === 'lasso') {
+      const p = toFlowPoint(e);
+      const poly = g.poly!;
+      if (Math.hypot(p.x - poly[poly.length - 2], p.y - poly[poly.length - 1]) * flow.getZoom() < 3) return;
+      poly.push(p.x, p.y);
+      lassoPath.current?.setAttribute('d', `M${poly.map((v) => v.toFixed(1)).join(' ')}Z`);
+      return;
+    }
+    if (g.kind === 'xform') {
+      const p = toFlowPoint(e);
+      const { h, box } = g.xf!;
+      let m: Affine;
+      if (h === 'move') m = { a: 1, b: 0, c: 0, d: 1, e: p.x - g.start.x, f: p.y - g.start.y };
+      else if (h === 'scale') {
+        // Desde la esquina de enfrente, sin deformar.
+        const span = box.maxX - box.minX + (box.maxY - box.minY) || 1;
+        const k = Math.max(0.05, (p.x - box.minX + (p.y - box.minY)) / span);
+        m = { a: k, b: 0, c: 0, d: k, e: box.minX * (1 - k), f: box.minY * (1 - k) };
+      } else {
+        const cx = (box.minX + box.maxX) / 2;
+        const cy = (box.minY + box.maxY) / 2;
+        let ang = Math.atan2(p.y - cy, p.x - cx) - Math.atan2(g.start.y - cy, g.start.x - cx);
+        if (e.shiftKey) ang = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12);
+        const [cos, sin] = [Math.cos(ang), Math.sin(ang)];
+        m = { a: cos, b: sin, c: -sin, d: cos, e: cx - cos * cx + sin * cy, f: cy - sin * cx - cos * cy };
+      }
+      setDrawings((ds) => ds.map((d) => (g.all!.has(d.id) ? tidy(transform(g.all!.get(d.id)!, m)) : d)));
+      return;
+    }
     if (g.kind === 'move' && g.all) {
       const p = toFlowPoint(e);
       const dx = p.x - g.start.x;
@@ -1273,6 +1543,8 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     const d = draftRef.current;
     if (!d) return;
     let next: Drawing;
+    if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 5) armHold(e.clientX, e.clientY);
+    if (g.snapped === 'closed') return;
     if (d.kind === 'pen') {
       const zoom = flow.getZoom();
       const pts = d.pts.slice();
@@ -1315,6 +1587,21 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     const g = gesture.current;
     if (!g || g.pointer !== e.pointerId) return;
     gesture.current = null;
+    stopHold();
+    if (g.kind === 'lasso') {
+      lassoPath.current?.setAttribute('d', '');
+      const poly = g.poly!;
+      if (poly.length < 6 || e.type === 'pointercancel') return;
+      const xs = poly.filter((_, i) => i % 2 === 0);
+      const ys = poly.filter((_, i) => i % 2 === 1);
+      const near = inkIndex.within({ minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) });
+      setLasso(new Set(near.filter((d) => inkIndex.touchable(d) && insideLasso(d, poly)).map((d) => d.id)));
+      return;
+    }
+    if (g.kind === 'xform') {
+      setLassoBusy(false);
+      return;
+    }
     if (g.kind === 'erase') {
       const gone = erasingRef.current;
       if (gone.size) setDrawings((ds) => ds.filter((d) => !gone.has(d.id)));
@@ -1338,7 +1625,9 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       if (isTyping(e.target) || document.querySelector('.inspector, .overlay')) return;
       const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
       const picked = selectedIds();
-      if (!mod && !e.altKey && !e.shiftKey && e.code === 'KeyD') toggleSketch();
+      if (lassoRef.current.size && (e.key === 'Escape' || e.key === 'Delete' || e.key === 'Backspace')) e.key === 'Escape' ? setLasso(new Set()) : lassoDelete();
+      else if (mod && !e.shiftKey && e.code === 'KeyD' && lassoRef.current.size) lassoDuplicate();
+      else if (!mod && !e.altKey && !e.shiftKey && e.code === 'KeyD') toggleSketch();
       else if (e.key === 'Escape' && sketch && !sel && !typingRef.current) toggleSketch(false);
       else if (mod && e.code === 'KeyZ') e.shiftKey ? redo() : undo();
       else if (mod && !e.shiftKey && e.code === 'KeyY') redo();
@@ -1649,12 +1938,15 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
         proOptions={{ hideAttribution: true }}
         colorMode="dark"
       >
-        <Background variant={BackgroundVariant.Dots} gap={28} size={1.2} className="board-dots" />
+        <BoardGrid grid={meta.grid} />
         <BoardNav hasNodes={nodes.length > 0} />
-        <StrokeCanvas ref={liveInk} index={inkIndex} drawings={drawings} erasing={erasing} drafting={!!draft} ghosts={ghostList} />
+        <StrokeCanvas ref={liveInk} index={inkIndex} drawings={drawings} erasing={erasing} drafting={!!draft} ghosts={ghostList} layersKey={layersKey} />
         <ViewportPortal>
+          <svg className="lasso-path" aria-hidden>
+            <path ref={lassoPath} vectorEffect="non-scaling-stroke" />
+          </svg>
           <DrawLayer
-            drawings={drawings}
+            drawings={shownDrawings}
             draft={null}
             inked
             boxOf={boxOf}
@@ -1671,7 +1963,48 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       </ReactFlow>
       {sketch ? (
         <div className="sketch-ui">
-          <SketchTop hideCards={hideCards} onHideCards={setHideCards} penOnly={penOnly} onPenOnly={penSeen || TOUCH_SCREEN ? setPenOnly : undefined} onExit={() => toggleSketch(false)} />
+          <SketchTop
+            hideCards={hideCards}
+            onHideCards={setHideCards}
+            penOnly={penOnly}
+            onPenOnly={penSeen || TOUCH_SCREEN ? setPenOnly : undefined}
+            layersOpen={layersOpen}
+            onLayers={() => setLayersOpen((o) => !o)}
+            grid={meta.grid ?? 'dots'}
+            onGrid={(g) => setMeta((m) => ({ ...m, grid: g === 'dots' ? undefined : g }))}
+            onExport={drawings.length ? exportPng : undefined}
+            onExit={() => toggleSketch(false)}
+          />
+          {layersOpen && (
+            <LayersPanel
+              layers={layers}
+              active={activeLayer}
+              counts={layerCounts}
+              onActive={setActiveLayer}
+              onChange={setLayers}
+              onAdd={addLayer}
+              onDelete={deleteLayer}
+              onClose={() => setLayersOpen(false)}
+            />
+          )}
+          {tool === 'lasso' && lassoBox && (
+            <LassoBox
+              box={lassoBox}
+              count={lassoList.length}
+              layers={layers}
+              layer={lassoLayer}
+              busy={lassoBusy}
+              onDuplicate={lassoDuplicate}
+              onDelete={lassoDelete}
+              onColor={(color) => lassoEdit((d) => ({ ...d, color }))}
+              onLayer={(id) =>
+                lassoEdit((d) => {
+                  const { layer: _, ...rest } = d;
+                  return (id === BASE_LAYER ? rest : { ...rest, layer: id }) as Drawing;
+                })
+              }
+            />
+          )}
           <SketchTray
             prefs={sketchPrefs}
             tool={tool}
@@ -1853,10 +2186,10 @@ function ViewInner({ bodyJson, rows, onOpenNote }: ViewProps) {
         proOptions={{ hideAttribution: true }}
         colorMode="dark"
       >
-        <Background variant={BackgroundVariant.Dots} gap={28} size={1.2} className="board-dots" />
+        <BoardGrid grid={board.grid} />
         <BoardNav hasNodes={nodes.length > 0} />
         <ViewportPortal>
-          <DrawLayer drawings={board.drawings ?? []} draft={null} selected={null} erasing={none} typing={null} onShapeDown={() => {}} onTextEdit={() => {}} onTyping={() => {}} onTypingDone={() => {}} still />
+          <DrawLayer drawings={shownDrawings(board)} draft={null} selected={null} erasing={none} typing={null} onShapeDown={() => {}} onTextEdit={() => {}} onTyping={() => {}} onTypingDone={() => {}} still />
         </ViewportPortal>
       </ReactFlow>
       {empty && <p className="board-empty">{t('Este canvas está vacío')}</p>}

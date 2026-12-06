@@ -37,7 +37,8 @@ export type Drawing =
 
 // `box`: arrastrar en el vacío hace un recuadro que elige lo que abarca.
 // `cut`: la goma que corta (borra solo por donde pasa; ver splitPen).
-export type Tool = 'select' | 'box' | 'pen' | ShapeKind | 'text' | 'eraser' | 'cut';
+// `lasso`: rodear trazos para moverlos, girarlos o escalarlos (modo dibujo).
+export type Tool = 'select' | 'box' | 'pen' | ShapeKind | 'text' | 'eraser' | 'cut' | 'lasso';
 
 const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
 

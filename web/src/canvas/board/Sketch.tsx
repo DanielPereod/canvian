@@ -3,6 +3,8 @@ import { getStroke } from 'perfect-freehand';
 import { ColorPick } from '../ColorPick';
 import { t } from '../../i18n';
 import { BRUSHES, drawPaint, nearestSize, type Brush, type DrawColor, type Tool } from './draw';
+import type { Grid } from './board';
+import { EXPORT_ICON, GRID_ICON, GRID_NAME, LASSO_ICON, LAYERS_ICON } from './SketchLayers';
 
 // El modo dibujo: el canvas se vuelve un cuaderno de bocetos. Las tarjetas se
 // quedan atenuadas y quietas, y la barra de siempre deja sitio a:
@@ -163,6 +165,9 @@ export function SketchTray({ prefs, tool, onSlot, onTool }: TrayProps) {
       </button>
       <button className={tool === 'cut' ? 'is-on' : ''} title={t('Goma que corta: borra solo por donde pasa')} aria-label={t('Goma que corta')} aria-pressed={tool === 'cut'} onClick={() => onTool('cut')}>
         {CUT}
+      </button>
+      <button className={tool === 'lasso' ? 'is-on' : ''} title={t('Lazo: rodea trazos para moverlos, girarlos o cambiarles el tamaño')} aria-label={t('Lazo')} aria-pressed={tool === 'lasso'} onClick={() => onTool('lasso')}>
+        {LASSO_ICON}
       </button>
       <button className={tool === 'select' ? 'is-on' : ''} title={t('Elegir y mover')} aria-label={t('Elegir')} aria-pressed={tool === 'select'} onClick={() => onTool('select')}>
         {SELECT}
@@ -334,11 +339,36 @@ function SketchPanel({ slot, recent, onChange, onRecent }: { slot: Slot; recent:
 
 // ── Arriba: tarjetas, solo lápiz y salir ─────────────────────────────
 
-type TopProps = { hideCards: boolean; onHideCards: (on: boolean) => void; penOnly?: boolean; onPenOnly?: (on: boolean) => void; onExit: () => void };
+type TopProps = {
+  hideCards: boolean;
+  onHideCards: (on: boolean) => void;
+  penOnly?: boolean;
+  onPenOnly?: (on: boolean) => void;
+  layersOpen: boolean;
+  onLayers: () => void;
+  grid: Grid;
+  onGrid: (g: Grid) => void;
+  onExport?: () => void;
+  onExit: () => void;
+};
 
-export function SketchTop({ hideCards, onHideCards, penOnly, onPenOnly, onExit }: TopProps) {
+const NEXT_GRID: Record<Grid, Grid> = { dots: 'lines', lines: 'none', none: 'dots' };
+
+export function SketchTop({ hideCards, onHideCards, penOnly, onPenOnly, layersOpen, onLayers, grid, onGrid, onExport, onExit }: TopProps) {
   return (
     <div className="sketch-top surface-2">
+      <button className={`sketch-layers-btn${layersOpen ? ' is-on' : ''}`} aria-expanded={layersOpen} title={t('Capas')} aria-label={t('Capas')} onClick={onLayers}>
+        {LAYERS_ICON}
+      </button>
+      <button title={`${t(GRID_NAME[grid])} · ${t('toca para cambiar')}`} aria-label={t(GRID_NAME[grid])} onClick={() => onGrid(NEXT_GRID[grid])}>
+        {GRID_ICON[grid]}
+      </button>
+      {onExport && (
+        <button title={t('Guardar el dibujo como imagen (PNG)')} aria-label={t('Exportar a PNG')} onClick={onExport}>
+          {EXPORT_ICON}
+        </button>
+      )}
+      <span className="sketch-top-sep" />
       <button className={hideCards ? 'is-on' : ''} aria-pressed={hideCards} title={hideCards ? t('Enseñar las tarjetas') : t('Esconder las tarjetas')} onClick={() => onHideCards(!hideCards)}>
         {icon(
           <>

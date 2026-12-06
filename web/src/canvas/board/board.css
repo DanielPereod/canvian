@@ -7,6 +7,7 @@
 }
 .board .react-flow { background: transparent; --xy-background-color: transparent; }
 .board-dots { --xy-background-pattern-color: color-mix(in oklab, var(--text-ghost) 55%, transparent); }
+.board-lines { --xy-background-pattern-color: color-mix(in oklab, var(--text-ghost) 28%, transparent); }
 .board-empty {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   margin: 0; pointer-events: none;
@@ -238,7 +239,7 @@
 .board.is-sketch .board-map, .board.is-sketch .board-empty { display: none; }
 .board.is-sketch { touch-action: none; }
 
-.sketch-ui { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+.sketch-ui { position: absolute; inset: 0; z-index: 6; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .sketch-ui > * { pointer-events: auto; }
 .sketch-ui button {
   display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: var(--radius-pill);
@@ -307,4 +308,51 @@
   .sketch-wheel.is-br, .sketch-wheel.is-tr { right: 10px; bottom: 14px; top: auto; flex-direction: column; }
   .sketch-wheel.is-bl, .sketch-wheel.is-tl { left: 10px; bottom: 14px; top: auto; flex-direction: column; align-items: flex-start; }
   .sketch-ui .sketch-ring-core { width: 48px; height: 48px; }
+}
+
+/* Las capas: debajo de la barra de arriba. */
+.sketch-layers {
+  position: absolute; left: 50%; translate: -50% 0; top: calc(var(--space-4) + 56px); width: 272px; max-height: calc(100% - 140px);
+  display: flex; flex-direction: column; padding: 10px; border-radius: 16px; gap: 8px; overflow: auto;
+  animation: fade var(--dur-fast) var(--ease-out) both; cursor: default;
+}
+.sketch-layers header { display: flex; align-items: center; justify-content: space-between; padding-left: 6px; font-size: var(--text-sm, 13px); }
+.sketch-layers ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.sketch-layers li { display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 10px; cursor: pointer; font-size: var(--text-sm, 13px); }
+.sketch-layers li:hover { background: color-mix(in oklab, var(--text) 5%, transparent); }
+.sketch-layers li.is-on { background: var(--accent-soft); color: var(--text); }
+.sketch-layers li.is-hidden .sketch-layer-name { opacity: 0.45; }
+.sketch-ui .sketch-layers li button { width: 30px; height: 30px; flex: none; }
+.sketch-layer-name { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; }
+.sketch-layer-name small { color: var(--text-ghost); font-variant-numeric: tabular-nums; }
+.sketch-layers li input { flex: 1; min-width: 0; font: inherit; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.sketch-layers footer { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.sketch-layer-actions { display: flex; gap: 2px; align-items: center; }
+.sketch-ui .sketch-layer-actions button:not([aria-label]) { width: auto; padding: 0 10px; font: inherit; font-size: var(--text-xs, 12px); }
+.sketch-ui .sketch-layer-actions .is-danger { margin-left: auto; }
+.sketch-ui .is-danger:hover:not(:disabled) { color: var(--danger, #d63c3c); }
+
+/* El lazo: la línea mientras se rodea y el recuadro de lo elegido. */
+.lasso-path { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.lasso-path path { fill: color-mix(in oklab, var(--accent) 8%, transparent); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.lasso-box {
+  position: absolute; border: 1.5px dashed var(--accent); border-radius: 6px; cursor: move; touch-action: none;
+  background: color-mix(in oklab, var(--accent) 4%, transparent);
+}
+.lasso-h { position: absolute; width: 18px; height: 18px; border-radius: 50%; background: var(--bg); border: 2px solid var(--accent); touch-action: none; }
+.lasso-h.is-scale { right: -10px; bottom: -10px; cursor: nwse-resize; }
+.lasso-h.is-rotate { left: 50%; top: -34px; translate: -50% 0; cursor: grab; }
+.lasso-h.is-rotate::after { content: ''; position: absolute; left: 50%; top: 16px; width: 1.5px; height: 14px; background: var(--accent); translate: -50% 0; }
+.lasso-bar {
+  position: absolute; translate: -50% 0; display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-radius: var(--radius-pill);
+  font-size: var(--text-sm, 13px); white-space: nowrap; animation: fade var(--dur-fast) var(--ease-out) both;
+}
+.sketch-ui .lasso-bar > button, .sketch-ui .lasso-colors > button { width: auto; padding: 0 10px; height: 32px; font: inherit; }
+.lasso-count { min-width: 22px; padding: 0 6px; color: var(--text-muted); font-variant-numeric: tabular-nums; text-align: center; }
+.lasso-colors { position: relative; }
+.lasso-swatches { position: absolute; top: 40px; left: 50%; translate: -50% 0; display: grid; grid-template-columns: repeat(6, 30px); gap: 2px; padding: 6px; border-radius: 14px; }
+.sketch-ui .lasso-swatches .draw-swatch { width: 30px; height: 30px; }
+.lasso-bar select { font: inherit; font-size: var(--text-xs, 12px); padding: 4px 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); max-width: 120px; }
+@media (max-width: 640px) {
+  .sketch-layers { left: auto; right: 8px; translate: none; top: 56px; }
 }
