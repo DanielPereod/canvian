@@ -24,6 +24,10 @@ type LayerProps = {
   onTypingDone: () => void;
   // Solo para mirar: los dibujos no se eligen y el lienzo se arrastra también encima de ellos.
   still?: boolean;
+  // Los trazos y formas van pintados en el <canvas> (StrokeCanvas): aquí solo
+  // los textos, lo elegido y lo que se escribe.
+  inked?: boolean;
+  boxOf?: (id: string) => Box | null;
 };
 
 function Shape({ d, faded, onDown, onEdit }: { d: Drawing; faded?: boolean; onDown?: (e: ReactPointerEvent) => void; onEdit?: () => void }) {
@@ -59,13 +63,16 @@ function Shape({ d, faded, onDown, onEdit }: { d: Drawing; faded?: boolean; onDo
   );
 }
 
-// Recuadro de lo elegido, medido sobre lo que se ha pintado.
-function SelectionBox({ id }: { id: string }) {
+type Box = { x: number; y: number; width: number; height: number };
+
+// Recuadro de lo elegido, medido sobre lo que se ha pintado (o, si va pintado
+// en el <canvas>, sobre lo que ocupa).
+function SelectionBox({ id, boxOf }: { id: string; boxOf?: (id: string) => Box | null }) {
   const ref = useRef<SVGRectElement>(null);
-  const [box, setBox] = useState<DOMRect | null>(null);
+  const [box, setBox] = useState<Box | null>(null);
   useLayoutEffect(() => {
     const g = ref.current?.ownerSVGElement?.querySelector<SVGGElement>(`[data-draw="${CSS.escape(id)}"]`);
-    const b = g?.getBBox() ?? null;
+    const b = g?.getBBox() ?? boxOf?.(id) ?? null;
     if (!b) return setBox(null);
     if (!box || b.x !== box.x || b.y !== box.y || b.width !== box.width || b.height !== box.height) setBox(b);
   });
@@ -77,20 +84,20 @@ function SelectionBox({ id }: { id: string }) {
   );
 }
 
-export function DrawLayer({ drawings, draft, ghosts, selected, many, erasing, typing, onShapeDown, onTextEdit, onTyping, onTypingDone, still }: LayerProps) {
+export function DrawLayer({ drawings, draft, ghosts, selected, many, erasing, typing, onShapeDown, onTextEdit, onTyping, onTypingDone, still, inked, boxOf }: LayerProps) {
   return (
     <>
       <svg className="draw-layer" width={1} height={1} aria-hidden>
         {drawings.map((d) =>
-          typing?.id === d.id ? null : (
+          typing?.id === d.id || (inked && d.kind !== 'text') ? null : (
             <Shape key={d.id} d={d} faded={erasing.has(d.id)} onDown={still ? undefined : (e) => onShapeDown(e, d.id)} onEdit={still ? undefined : () => onTextEdit(d)} />
           ),
         )}
         {ghosts?.map((d) => <Shape key={`ghost-${d.id}`} d={d} />)}
         {draft && <Shape d={draft} />}
-        {selected && !typing && <SelectionBox id={selected} />}
+        {selected && !typing && <SelectionBox id={selected} boxOf={boxOf} />}
         {[...(many ?? [])].map((id) => (
-          <SelectionBox key={id} id={id} />
+          <SelectionBox key={id} id={id} boxOf={boxOf} />
         ))}
       </svg>
       {typing && (

@@ -134,6 +134,10 @@
 /* Encima de las tarjetas, pero solo se toca el trazo de cada dibujo. */
 .board .react-flow__viewport-portal { pointer-events: none; z-index: 4000; }
 .draw-layer { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+/* Los trazos van pintados en dos lienzos encima de las tarjetas (ver StrokeCanvas.tsx). */
+.draw-canvases { position: absolute; inset: 0; z-index: 4; pointer-events: none; overflow: hidden; }
+.draw-canvases canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.board[data-hover-ink] .react-flow__pane { cursor: move; }
 .draw-shape { transition: opacity var(--dur-fast); }
 .draw-shape.is-erasing { opacity: 0.2; }
 .draw-ink { fill: currentColor; }

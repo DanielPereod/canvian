@@ -34,6 +34,8 @@ import { boardIds, boardText, groupAround, inside, mergeBoards, parseBoard, type
 import { cleanDrawings, constrain, drawingBox, fontSize, isDrawColor, tidy, translate, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
 import { DrawBar, DrawLayer, type Typing } from './Draw';
 import { StrokeSync, draftSender } from './strokes';
+import { StrokeCanvas, type LiveInk } from './StrokeCanvas';
+import { StrokeIndex, inkBox } from './paint';
 import { onLive } from '../../live';
 import { BoardNav } from './BoardNav';
 import { BoardMenu, cardTint, type BoardMenuItem } from './BoardMenu';
@@ -325,6 +327,12 @@ const fromFlow = (nodes: Node<Data>[], edges: Edge[], drawings: Drawing[]): Boar
   ...(drawings.length ? { drawings } : {}),
 });
 
+// Un paso de deshacer: las tarjetas y flechas en JSON y los dibujos tal cual
+// (cada dibujo es un objeto que no se cambia: uno cambiado es otro objeto).
+type Snap = { cards: string; drawings: Drawing[] };
+const sameList = (a: Drawing[], b: Drawing[]) => a === b || (a.length === b.length && a.every((d, i) => d === b[i]));
+const sameSnap = (a: Snap, b: Snap) => a.cards === b.cards && sameList(a.drawings, b.drawings);
+
 // El cuerpo guardado tal y como lo escribiría este lienzo, para comparar.
 // Los dibujos no van en el cuerpo (ver strokes.ts): solo si hay alguno.
 const normalJson = (bodyJson: string | null) => {
@@ -424,7 +432,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
 
   // Guardar al rato de dejar de tocar; lo que se está escribiendo no cuenta.
   const first = useRef(true);
-  const lastDrawn = useRef('[]');
+  const lastDrawn = useRef<Drawing[]>([]);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
   // Al cerrar la hoja se guarda lo que quedara pendiente.
@@ -434,9 +442,12 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     pending.current = null;
   };
   useEffect(() => flush, []);
-  // Todo el lienzo, para deshacer; al servidor va sin los dibujos (van trazo a trazo).
-  const boardJson = JSON.stringify(fromFlow(nodes, edges, drawings));
-  const bodyText = boardText(fromFlow(nodes, edges, drawings), byId);
+  // Las tarjetas y flechas, en el JSON que se guarda; los dibujos van aparte,
+  // trazo a trazo (ver strokes.ts), y para deshacer se guardan tal cual (sin
+  // pasarlos a texto: con miles de trazos serían megas en cada paso).
+  const cardsJson = JSON.stringify(fromFlow(nodes, edges, []));
+  const snapNow: Snap = { cards: cardsJson, drawings };
+  const bodyText = boardText({ ...fromFlow(nodes, edges, []), drawings: drawings.filter((d) => d.kind === 'text') }, byId);
   const lastText = useRef(note.bodyText ?? '');
   // Lo último que se sabe que hay guardado: lo que se guardó desde aquí o lo
   // que llegó de otro dispositivo.
@@ -450,21 +461,20 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       first.current = false;
       return;
     }
-    const json = boardJson;
-    const board = JSON.parse(json) as Board;
-    const drawn = JSON.stringify(board.drawings ?? []);
+    const json = snapNow;
+    const board = JSON.parse(cardsJson) as Board;
     // Lo que había dibujado acaba de llegar del servidor: es el punto de partida.
     if (loadedNow.current) {
       loadedNow.current = false;
       hist.current = { stack: [json], at: 0 };
-      lastDrawn.current = drawn;
+      lastDrawn.current = drawings;
       setHistTick((n) => n + 1);
     }
     // Cada trazo es un paso de deshacer al momento; lo demás (arrastrar
     // tarjetas, escribir) cuenta al dejar de tocar.
-    if (drawn !== lastDrawn.current && gesture.current?.kind !== 'move') record(json);
-    lastDrawn.current = drawn;
-    const save = savedJson({ ...board, drawings: undefined }, (board.drawings ?? []).length > 0);
+    if (!sameList(drawings, lastDrawn.current) && gesture.current?.kind !== 'move') record(json);
+    lastDrawn.current = drawings;
+    const save = savedJson(board, drawings.length > 0);
     const text = bodyText;
     // Lo que acaba de llegar de fuera ya está guardado: no se devuelve.
     if (save === synced.current && text === lastText.current) {
@@ -483,7 +493,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     return () => clearTimeout(t);
     // Solo el contenido: posiciones, tamaños, textos, flechas y dibujos.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [boardJson]);
+  }, [cardsJson, drawings]);
 
   // ── En vivo: lo cambiado en otro dispositivo (o pestaña) aparece aquí ──
   // Llega como una nota nueva desde arriba y se une con lo de aquí cosa a cosa
@@ -567,6 +577,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
 
   // Lo que otros dibujan ahora mismo, antes de soltar (se va al guardarse).
   const [ghosts, setGhosts] = useState<Map<string, { d: Drawing; at: number }>>(new Map());
+  const ghostList = useMemo(() => (ghosts.size ? [...ghosts.values()].map((g) => g.d) : undefined), [ghosts]);
   const pullStrokes = useCallback(async () => {
     if (!loaded) {
       // La primera lectura falló: se vuelve a intentar entera.
@@ -618,27 +629,26 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   }, [ghosts.size]);
 
   // ── Deshacer y rehacer: cada estado guardado del lienzo es un paso ──
-  const hist = useRef({ stack: [JSON.stringify(fromFlow(initial.nodes, initial.edges, []))], at: 0 });
+  const hist = useRef<{ stack: Snap[]; at: number }>({ stack: [{ cards: JSON.stringify(fromFlow(initial.nodes, initial.edges, [])), drawings: [] }], at: 0 });
   const [, setHistTick] = useState(0);
-  function record(json: string) {
+  function record(json: Snap) {
     const h = hist.current;
-    if (h.stack[h.at] === json) return;
+    if (sameSnap(h.stack[h.at], json)) return;
     h.stack = h.stack.slice(Math.max(0, h.at - 199), h.at + 1);
     h.stack.push(json);
     h.at = h.stack.length - 1;
     setHistTick((n) => n + 1);
   }
-  const restore = (json: string) => {
-    const b = parseBoard(json);
-    const f = toFlow(b);
+  const restore = (snap: Snap) => {
+    const f = toFlow(parseBoard(snap.cards));
     setNodes(f.nodes);
     setEdges(f.edges);
-    setDrawings(b.drawings ?? []);
+    setDrawings(snap.drawings);
     setSel(null);
     setMany(new Set());
     setHistTick((n) => n + 1);
   };
-  const current = () => JSON.stringify(fromFlow(flow.getNodes() as Node<Data>[], flow.getEdges(), drawingsRef.current));
+  const current = (): Snap => ({ cards: JSON.stringify(fromFlow(flow.getNodes() as Node<Data>[], flow.getEdges(), [])), drawings: drawingsRef.current });
   const undo = () => {
     commitTyping();
     record(current());
@@ -647,7 +657,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   };
   const redo = () => {
     const h = hist.current;
-    if (h.stack[h.at] !== current()) return;
+    if (!sameSnap(h.stack[h.at], current())) return;
     if (h.at < h.stack.length - 1) restore(h.stack[++h.at]);
   };
 
@@ -845,6 +855,22 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   const [typing, setTypingState] = useState<Typing | null>(null);
   const drawingsRef = useRef(drawings);
   drawingsRef.current = drawings;
+  // Los trazos van pintados en <canvas> (StrokeCanvas): su índice para pintar
+  // solo lo que se ve y saber qué hay bajo el dedo, y el trazo en curso.
+  const inkIndex = useMemo(() => new StrokeIndex(), []);
+  useMemo(() => inkIndex.update(drawings), [inkIndex, drawings]);
+  const liveInk = useRef<LiveInk>(null);
+  /** El trazo (no texto) que hay bajo un punto de la pantalla, el de encima. */
+  const inkAt = (e: { clientX: number; clientY: number }) => {
+    const p = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    return inkIndex.at(p.x, p.y, 8 / flow.getZoom())[0] ?? null;
+  };
+  const boxOf = (id: string) => {
+    const d = drawingsRef.current.find((x) => x.id === id);
+    if (!d) return null;
+    const b = inkBox(d);
+    return { x: b.minX, y: b.minY, width: b.maxX - b.minX, height: b.maxY - b.minY };
+  };
   const typingRef = useRef<Typing | null>(null);
   const gesture = useRef<{
     pointer: number;
@@ -865,6 +891,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       if (draft.kind === 'text') return;
       sentDraft.current = draft.id;
       drafts.update(draft);
+      liveInk.current?.draw(draft);
       return;
     }
     const id = sentDraft.current;
@@ -933,13 +960,17 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
 
   // La goma borra lo que toca: se marca al pasar y se quita al soltar.
   const eraseAt = (x: number, y: number) => {
+    const p = flow.screenToFlowPosition({ x, y });
+    const ids = inkIndex.at(p.x, p.y, 6 / flow.getZoom());
+    // Los textos siguen siendo SVG.
     for (const el of document.elementsFromPoint(x, y)) {
       const id = (el as HTMLElement).dataset?.drawId;
-      if (id && !erasingRef.current.has(id)) {
-        erasingRef.current = new Set(erasingRef.current).add(id);
-        setErasing(erasingRef.current);
-      }
+      if (id) ids.push(id);
     }
+    const fresh = ids.filter((id) => !erasingRef.current.has(id));
+    if (!fresh.length) return;
+    erasingRef.current = new Set([...erasingRef.current, ...fresh]);
+    setErasing(erasingRef.current);
   };
 
   const cancelGesture = () => {
@@ -981,6 +1012,25 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   };
 
   const onDrawDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // Con la flecha o el recuadro, tocar un trazo lo elige y lo arrastra (los
+    // trazos van pintados en el <canvas>, que no recibe toques).
+    if (!drawing && !pointers.current.size && !(e.pointerType === 'mouse' && e.button !== 0) && (e.target as HTMLElement).closest('.react-flow__renderer')) {
+      const hit = inkAt(e);
+      if (hit) {
+        // Lo de debajo (el fondo o una tarjeta) no se mueve: React Flow mira
+        // estas clases al empezar a arrastrar (con el ratón, el dedo o el lápiz).
+        const under = e.target as HTMLElement;
+        under.classList.add('nopan', 'nodrag');
+        const free = () => {
+          under.classList.remove('nopan', 'nodrag');
+          window.removeEventListener('pointerup', free, true);
+          window.removeEventListener('pointercancel', free, true);
+        };
+        window.addEventListener('pointerup', free, true);
+        window.addEventListener('pointercancel', free, true);
+        return onShapeDown(e, hit);
+      }
+    }
     if (tool === 'box') return onBoxDown(e);
     if (!drawing) return;
     const target = e.target as HTMLElement;
@@ -1083,6 +1133,14 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   };
 
   const onDrawMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // Encima de un trazo, con la flecha, el cursor dice que se puede mover.
+    if (!drawing && e.pointerType === 'mouse' && !e.buttons && !gesture.current) {
+      const over = (e.target as HTMLElement).closest('.react-flow__pane') && inkAt(e);
+      if (!!over !== (host.current!.dataset.hoverInk !== undefined)) {
+        if (over) host.current!.dataset.hoverInk = '';
+        else delete host.current!.dataset.hoverInk;
+      }
+    }
     if (pan.current?.pointer === e.pointerId) {
       const { vp, x, y } = pan.current;
       flow.setViewport({ x: vp.x + e.clientX - x, y: vp.y + e.clientY - y, zoom: vp.zoom });
@@ -1145,12 +1203,27 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
         pts.push(p.x, p.y, d.pr ? ev.pressure : 0.5);
       }
       next = { ...d, pts };
+      // Lo que el navegador adivina que viene: se pinta por delante de la
+      // punta para que no se note el retraso, pero no se guarda.
+      const ahead = e.nativeEvent.getPredictedEvents?.() ?? [];
+      draftRef.current = next;
+      if (ahead.length) {
+        const extra = ahead.flatMap((ev) => {
+          const p = toFlowPoint(ev);
+          return [p.x, p.y, d.pr ? ev.pressure || pts[pts.length - 1] : 0.5];
+        });
+        liveInk.current?.draw({ ...next, pts: pts.concat(extra) });
+      } else liveInk.current?.draw(next);
+      drafts.update(next);
+      return;
     } else if (d.kind !== 'text') {
       const p = toFlowPoint(e);
       next = { ...d, x2: p.x, y2: p.y, ...(e.shiftKey ? constrain(d.kind, d.x1, d.y1, p.x, p.y) : {}) };
     } else return;
+    // Sin pasar por React: el trazo en curso se pinta a mano en su lienzo.
     draftRef.current = next;
-    setDraft(next);
+    liveInk.current?.draw(next);
+    drafts.update(next);
   };
 
   const onDrawUp = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -1361,7 +1434,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       // Clic derecho en un dibujo: su menú (las tarjetas, flechas y el vacío
       // los lleva React Flow).
       onContextMenuCapture={(e) => {
-        const id = (e.target as Element).closest?.('[data-draw-id]')?.getAttribute('data-draw-id');
+        const id = (e.target as Element).closest?.('[data-draw-id]')?.getAttribute('data-draw-id') ?? ((e.target as Element).closest?.('.react-flow__renderer') ? inkAt(e) : null);
         if (!id || drawing) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1489,11 +1562,13 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       >
         <Background variant={BackgroundVariant.Dots} gap={28} size={1.2} className="board-dots" />
         <BoardNav hasNodes={nodes.length > 0} />
+        <StrokeCanvas ref={liveInk} index={inkIndex} drawings={drawings} erasing={erasing} drafting={!!draft} ghosts={ghostList} />
         <ViewportPortal>
           <DrawLayer
             drawings={drawings}
-            draft={draft}
-            ghosts={ghosts.size ? [...ghosts.values()].map((g) => g.d) : undefined}
+            draft={null}
+            inked
+            boxOf={boxOf}
             selected={sel}
             many={many}
             erasing={erasing}
@@ -1510,8 +1585,8 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
         color={sel ? (drawings.find((d) => d.id === sel)?.color ?? style.color) : style.color}
         size={sel ? (drawings.find((d) => d.id === sel)?.size ?? style.size) : style.size}
         showStyle={(drawing && tool !== 'eraser') || !!sel}
-        canUndo={hist.current.at > 0 || hist.current.stack[hist.current.at] !== boardJson}
-        canRedo={hist.current.at < hist.current.stack.length - 1 && hist.current.stack[hist.current.at] === boardJson}
+        canUndo={hist.current.at > 0 || !sameSnap(hist.current.stack[hist.current.at], snapNow)}
+        canRedo={hist.current.at < hist.current.stack.length - 1 && sameSnap(hist.current.stack[hist.current.at], snapNow)}
         onTool={pickTool}
         onColor={(color) => setStyle({ color })}
         onSize={(size) => setStyle({ size })}

@@ -53,7 +53,17 @@ export function assignZ(list: { id: string }[], zs: Map<string, number>) {
   }
 }
 
-const key = (z: number, d: Drawing) => JSON.stringify([z, d]);
+// Cómo está un trazo, para comparar con lo guardado. Un dibujo no se cambia
+// (uno cambiado es otro objeto), así que su texto se calcula una vez.
+const texts = new WeakMap<Drawing, string>();
+const key = (z: number, d: Drawing) => {
+  let t = texts.get(d);
+  if (t === undefined) {
+    t = JSON.stringify(d);
+    texts.set(d, t);
+  }
+  return `${z}|${t}`;
+};
 
 export class StrokeSync {
   /** La versión del canvas hasta la que se ha leído del servidor. */
