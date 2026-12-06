@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { DRAW_COLORS, DRAW_SIZES, drawPaint, drawingPaths, fontSize, hitPath, penWidth, type DrawColor, type DrawSize, type Drawing, type Tool } from './draw';
+import { DRAW_COLORS, DRAW_SIZES, drawPaint, drawingPaths, fontSize, hitPath, inkOpacity, lineWidthOf, penWidth, type DrawColor, type DrawSize, type Drawing, type Tool } from './draw';
 import { ColorPick } from '../ColorPick';
+import { SKETCH_ICON } from './Sketch';
 import { t } from '../../i18n';
 
 // La capa de dibujo (va dentro del lienzo, así que se mueve y se acerca con
@@ -11,6 +12,8 @@ export type Typing = { id: string; x: number; y: number; text: string; color: Dr
 type LayerProps = {
   drawings: Drawing[];
   draft: Drawing | null;
+  // Lo que otros están dibujando ahora mismo en otro dispositivo.
+  ghosts?: Drawing[];
   selected: string | null;
   // Varios dibujos elegidos a la vez (con tarjetas o sin ellas).
   many?: Set<string>;
@@ -22,6 +25,10 @@ type LayerProps = {
   onTypingDone: () => void;
   // Solo para mirar: los dibujos no se eligen y el lienzo se arrastra también encima de ellos.
   still?: boolean;
+  // Los trazos y formas van pintados en el <canvas> (StrokeCanvas): aquí solo
+  // los textos, lo elegido y lo que se escribe.
+  inked?: boolean;
+  boxOf?: (id: string) => Box | null;
 };
 
 function Shape({ d, faded, onDown, onEdit }: { d: Drawing; faded?: boolean; onDown?: (e: ReactPointerEvent) => void; onEdit?: () => void }) {
@@ -50,20 +57,23 @@ function Shape({ d, faded, onDown, onEdit }: { d: Drawing; faded?: boolean; onDo
     );
   }
   return (
-    <g className={cls} style={paint.style} data-draw={d.id}>
-      {drawingPaths(d).map((p, i) => (d.kind === 'pen' ? <path key={i} d={p} className="draw-ink" /> : <path key={i} d={p} className="draw-line" />))}
+    <g className={cls} style={inkOpacity(d) < 1 ? { ...paint.style, opacity: inkOpacity(d) } : paint.style} data-draw={d.id}>
+      {drawingPaths(d).map((p, i) => (d.kind === 'pen' ? <path key={i} d={p} className="draw-ink" /> : <path key={i} d={p} className="draw-line" strokeWidth={lineWidthOf(d)} />))}
       {onDown && <path d={hitPath(d)} className="draw-hit nopan nodrag" data-draw-id={d.id} onPointerDown={onDown} />}
     </g>
   );
 }
 
-// Recuadro de lo elegido, medido sobre lo que se ha pintado.
-function SelectionBox({ id }: { id: string }) {
+type Box = { x: number; y: number; width: number; height: number };
+
+// Recuadro de lo elegido, medido sobre lo que se ha pintado (o, si va pintado
+// en el <canvas>, sobre lo que ocupa).
+function SelectionBox({ id, boxOf }: { id: string; boxOf?: (id: string) => Box | null }) {
   const ref = useRef<SVGRectElement>(null);
-  const [box, setBox] = useState<DOMRect | null>(null);
+  const [box, setBox] = useState<Box | null>(null);
   useLayoutEffect(() => {
     const g = ref.current?.ownerSVGElement?.querySelector<SVGGElement>(`[data-draw="${CSS.escape(id)}"]`);
-    const b = g?.getBBox() ?? null;
+    const b = g?.getBBox() ?? boxOf?.(id) ?? null;
     if (!b) return setBox(null);
     if (!box || b.x !== box.x || b.y !== box.y || b.width !== box.width || b.height !== box.height) setBox(b);
   });
@@ -75,19 +85,20 @@ function SelectionBox({ id }: { id: string }) {
   );
 }
 
-export function DrawLayer({ drawings, draft, selected, many, erasing, typing, onShapeDown, onTextEdit, onTyping, onTypingDone, still }: LayerProps) {
+export function DrawLayer({ drawings, draft, ghosts, selected, many, erasing, typing, onShapeDown, onTextEdit, onTyping, onTypingDone, still, inked, boxOf }: LayerProps) {
   return (
     <>
       <svg className="draw-layer" width={1} height={1} aria-hidden>
         {drawings.map((d) =>
-          typing?.id === d.id ? null : (
+          typing?.id === d.id || (inked && d.kind !== 'text') ? null : (
             <Shape key={d.id} d={d} faded={erasing.has(d.id)} onDown={still ? undefined : (e) => onShapeDown(e, d.id)} onEdit={still ? undefined : () => onTextEdit(d)} />
           ),
         )}
+        {ghosts?.map((d) => <Shape key={`ghost-${d.id}`} d={d} />)}
         {draft && <Shape d={draft} />}
-        {selected && !typing && <SelectionBox id={selected} />}
+        {selected && !typing && <SelectionBox id={selected} boxOf={boxOf} />}
         {[...(many ?? [])].map((id) => (
-          <SelectionBox key={id} id={id} />
+          <SelectionBox key={id} id={id} boxOf={boxOf} />
         ))}
       </svg>
       {typing && (
@@ -160,12 +171,22 @@ type BarProps = {
   /** Solo dibuja el lápiz; el dedo mueve el lienzo (y la mano apoyada no pinta). */
   penOnly?: boolean;
   onPenOnly?: (on: boolean) => void;
+  /** Entrar en el modo dibujo (ver Sketch.tsx). */
+  onSketch?: () => void;
 };
 
-export function DrawBar({ tool, color, size, showStyle, canUndo, canRedo, onTool, onColor, onSize, onUndo, onRedo, penOnly, onPenOnly }: BarProps) {
+export function DrawBar({ tool, color, size, showStyle, canUndo, canRedo, onTool, onColor, onSize, onUndo, onRedo, penOnly, onPenOnly, onSketch }: BarProps) {
   return (
     <div className="draw-ui">
       <nav className="draw-rail surface-2" aria-label={t('Dibujar')}>
+        {onSketch && (
+          <>
+            <button className="draw-sketch" title={`${t('Modo dibujo')} (D)`} aria-label={t('Modo dibujo')} onClick={onSketch}>
+              {SKETCH_ICON}
+            </button>
+            <span className="draw-rail-sep" />
+          </>
+        )}
         {TOOLS.map((x) => (
           <button key={x.id} className={tool === x.id ? 'is-on' : ''} title={t(x.label)} aria-label={t(x.label)} aria-pressed={tool === x.id} onClick={() => onTool(x.id)}>
             {x.icon}

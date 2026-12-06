@@ -16,6 +16,7 @@ import {
   setPassword,
 } from './auth.js';
 import { canvasRoutes } from './routes/canvas.js';
+import { strokeRoutes } from './routes/strokes.js';
 import { propertyRoutes } from './routes/properties.js';
 import { databaseRoutes } from './routes/databases.js';
 import { lensRoutes } from './routes/lenses.js';
@@ -245,6 +246,7 @@ export function createApp(
   api.route('/', opdshelfRoutes(db, opdshelf));
   api.route('/', extensionSettingsRoutes(db));
   api.route('/', canvasRoutes(db));
+  api.route('/', strokeRoutes(db, hub));
   api.route('/', shareRoutes(db));
   api.route('/', propertyRoutes(db));
   api.route('/', databaseRoutes(db));

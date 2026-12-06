@@ -66,6 +66,8 @@ export type PropertyDef = {
 export type Lens = { id: string; profileId: string; name: string; query: string; mode: string; slot: number | null };
 
 export type MailLinkRow = { noteId: string; blockId: string; subject: string | null; url: string | null };
+// Un trazo guardado: `d` es el dibujo (null si se borró) y `z`, su orden.
+export type StrokeRow = { id: string; z: number; d: unknown | null };
 export type EdgeRow = {
   id: string;
   profileId: string;
@@ -272,6 +274,19 @@ export const api = {
     request<NoteRow>('PATCH', `/notes/${id}`, patch),
   saveLayout: (items: LayoutItem[]) => request('PATCH', '/notes/layout', items),
   deleteNote: (id: string) => request('DELETE', `/notes/${id}`),
+  // Los trazos de un canvas, de uno en uno (ver canvas/board/strokes.ts).
+  strokes: (noteId: string, after = 0) => request<{ rev: number; strokes: StrokeRow[] }>('GET', `/notes/${noteId}/strokes?after=${after}`),
+  saveStrokes: (noteId: string, put: StrokeRow[], del: string[]) => request<{ rev: number }>('POST', `/notes/${noteId}/strokes`, { put, del }),
+  // El trazo a medias: sale sin esperar respuesta y sin contar como escritura
+  // (no cambia nada guardado), muchas veces por segundo mientras se dibuja.
+  draftStroke: (noteId: string, id: string, d: unknown | null) =>
+    void fetch(`/api/notes/${noteId}/strokes/draft`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-canvian-client': CLIENT },
+      body: JSON.stringify({ id, d }),
+      credentials: 'same-origin',
+      keepalive: true,
+    }).catch(() => {}),
   createEdge: (profileId: string, edge: { id: string; fromId: string; toId: string }) =>
     request<EdgeRow>('POST', `/profiles/${profileId}/edges`, edge),
   deleteEdge: (id: string) => request('DELETE', `/edges/${id}`),

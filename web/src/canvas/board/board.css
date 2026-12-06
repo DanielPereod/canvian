@@ -7,6 +7,7 @@
 }
 .board .react-flow { background: transparent; --xy-background-color: transparent; }
 .board-dots { --xy-background-pattern-color: color-mix(in oklab, var(--text-ghost) 55%, transparent); }
+.board-lines { --xy-background-pattern-color: color-mix(in oklab, var(--text-ghost) 28%, transparent); }
 .board-empty {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   margin: 0; pointer-events: none;
@@ -134,6 +135,10 @@
 /* Encima de las tarjetas, pero solo se toca el trazo de cada dibujo. */
 .board .react-flow__viewport-portal { pointer-events: none; z-index: 4000; }
 .draw-layer { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+/* Los trazos van pintados en dos lienzos encima de las tarjetas (ver StrokeCanvas.tsx). */
+.draw-canvases { position: absolute; inset: 0; z-index: 4; pointer-events: none; overflow: hidden; }
+.draw-canvases canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.board[data-hover-ink] .react-flow__pane { cursor: move; }
 .draw-shape { transition: opacity var(--dur-fast); }
 .draw-shape.is-erasing { opacity: 0.2; }
 .draw-ink { fill: currentColor; }
@@ -224,3 +229,167 @@
 @container board (max-width: 900px) { .board-nav { bottom: calc(var(--space-5) + 54px); } }
 /* En el móvil se acerca con dos dedos y no hay sitio: fuera. */
 @media (max-width: 640px) { .board-nav { display: none; } }
+
+/* ── Modo dibujo (Sketch.tsx) ─────────────────────────────────────── */
+/* Las tarjetas y flechas se quedan atenuadas y quietas (o escondidas). */
+.board.is-sketch .react-flow__node,
+.board.is-sketch .react-flow__edge { opacity: 0.32; pointer-events: none; transition: opacity var(--dur-base) var(--ease-out); }
+.board.is-sketch.is-cards-hidden .react-flow__node,
+.board.is-sketch.is-cards-hidden .react-flow__edge { opacity: 0; }
+.board.is-sketch .board-map, .board.is-sketch .board-empty { display: none; }
+.board.is-sketch { touch-action: none; }
+
+.sketch-ui { position: absolute; inset: 0; z-index: 6; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.sketch-ui > * { pointer-events: auto; }
+.sketch-ui button {
+  display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: var(--radius-pill);
+  background: none; color: var(--text-muted); cursor: pointer; transition: color var(--dur-fast), background var(--dur-fast);
+}
+.sketch-ui button:hover:not(:disabled) { color: var(--text); background: var(--accent-soft); }
+.sketch-ui button.is-on { color: var(--accent-ink, var(--accent)); background: var(--accent-soft); }
+.sketch-ui button:disabled { opacity: 0.3; cursor: default; }
+
+/* La bandeja: a la izquierda, en vertical. */
+.sketch-tray {
+  position: absolute; left: var(--space-4); top: 50%; translate: 0 -50%;
+  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px; border-radius: 22px;
+  animation: fade var(--dur-base) var(--ease-out) both;
+}
+.sketch-ui .sketch-slot { position: relative; width: 40px; height: 40px; }
+.sketch-dot { display: block; border-radius: 50%; background: var(--draw-c); box-shadow: 0 0 0 1.5px var(--bg); }
+.sketch-slot .sketch-dot { position: absolute; right: 3px; bottom: 3px; }
+
+/* Arriba a la derecha: esconder tarjetas, solo lápiz y salir. */
+.sketch-top {
+  position: absolute; left: 50%; translate: -50% 0; top: var(--space-4);
+  display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: var(--radius-pill);
+  animation: fade var(--dur-base) var(--ease-out) both;
+}
+.sketch-top-sep { width: 1px; height: 20px; margin: 0 4px; background: var(--line); }
+.sketch-ui .sketch-exit { width: auto; padding: 0 14px; color: var(--accent-ink, var(--accent)); font: inherit; font-size: var(--text-sm, 13px); font-weight: 600; }
+
+/* La rueda: en una esquina, se arrastra a otra. */
+.sketch-wheel { position: absolute; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; touch-action: none; }
+.sketch-wheel.is-br { right: var(--space-5); bottom: var(--space-5); }
+.sketch-wheel.is-bl { left: calc(var(--space-4) + 64px); bottom: var(--space-5); align-items: flex-start; }
+.sketch-wheel.is-tr { right: var(--space-5); top: calc(var(--space-4) + 40px); flex-direction: column-reverse; align-items: flex-end; }
+.sketch-wheel.is-tl { left: calc(var(--space-4) + 64px); top: var(--space-4); flex-direction: column-reverse; align-items: flex-start; }
+.sketch-wheel.is-dragging { opacity: 0.85; transition: none; }
+.sketch-ring { display: flex; align-items: center; gap: 4px; padding: 6px; border-radius: var(--radius-pill); cursor: grab; }
+.sketch-ui .sketch-ring-core {
+  position: relative; width: 56px; height: 56px; color: var(--text);
+  background: var(--surface-1, var(--bg)); box-shadow: inset 0 0 0 1px var(--line);
+}
+.sketch-ui .sketch-ring-core .sketch-dot { position: absolute; right: 8px; bottom: 8px; }
+
+/* El estilo del pincel. */
+.sketch-panel {
+  width: 248px; padding: 12px; border-radius: 16px; display: flex; flex-direction: column; gap: 10px;
+  animation: fade var(--dur-fast) var(--ease-out) both; cursor: default;
+}
+.sketch-sample { display: block; align-self: center; }
+.sketch-brushes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.sketch-ui .sketch-brushes button { width: auto; height: auto; padding: 6px 2px; display: flex; flex-direction: column; gap: 3px; border-radius: 10px; font: inherit; font-size: 10.5px; }
+.sketch-range { display: grid; grid-template-columns: 62px 1fr 44px; align-items: center; gap: 8px; font-size: var(--text-xs, 12px); color: var(--text-muted); }
+.sketch-range input { width: 100%; accent-color: var(--accent); }
+.sketch-range output { text-align: right; font-variant-numeric: tabular-nums; }
+.sketch-colors { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; justify-items: center; }
+.sketch-ui .sketch-colors .draw-swatch, .sketch-colors .color-pick { width: 30px; height: 30px; }
+.sketch-colors .draw-swatch span { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 18%, transparent); }
+.sketch-colors .draw-swatch.is-on span { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--draw-c), inset 0 0 0 1px color-mix(in oklab, var(--text) 18%, transparent); }
+
+/* El botón para entrar, arriba de la barra de dibujar. */
+.draw-rail .draw-sketch { color: var(--accent-ink, var(--accent)); }
+
+@media (max-width: 640px) {
+  .sketch-tray { left: 8px; top: 8px; translate: none; flex-direction: row; max-width: calc(100% - 150px); overflow-x: auto; }
+  .sketch-tray .draw-rail-sep { width: 1px; height: 18px; margin: 0 4px; }
+  .sketch-top { left: auto; right: 8px; translate: none; top: 8px; }
+  .sketch-wheel.is-br, .sketch-wheel.is-tr { right: 10px; bottom: 14px; top: auto; flex-direction: column; }
+  .sketch-wheel.is-bl, .sketch-wheel.is-tl { left: 10px; bottom: 14px; top: auto; flex-direction: column; align-items: flex-start; }
+  .sketch-ui .sketch-ring-core { width: 48px; height: 48px; }
+}
+
+/* Las capas: debajo de la barra de arriba. */
+.sketch-layers {
+  position: absolute; left: 50%; translate: -50% 0; top: calc(var(--space-4) + 56px); width: 272px; max-height: calc(100% - 140px);
+  display: flex; flex-direction: column; padding: 10px; border-radius: 16px; gap: 8px; overflow: auto;
+  animation: fade var(--dur-fast) var(--ease-out) both; cursor: default;
+}
+.sketch-layers header { display: flex; align-items: center; justify-content: space-between; padding-left: 6px; font-size: var(--text-sm, 13px); }
+.sketch-layers ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.sketch-layers li { display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 10px; cursor: pointer; font-size: var(--text-sm, 13px); }
+.sketch-layers li:hover { background: color-mix(in oklab, var(--text) 5%, transparent); }
+.sketch-layers li.is-on { background: var(--accent-soft); color: var(--text); }
+.sketch-layers li.is-hidden .sketch-layer-name { opacity: 0.45; }
+.sketch-ui .sketch-layers li button { width: 30px; height: 30px; flex: none; }
+.sketch-layer-name { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; }
+.sketch-layer-name small { color: var(--text-ghost); font-variant-numeric: tabular-nums; }
+.sketch-layers li input { flex: 1; min-width: 0; font: inherit; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.sketch-layers footer { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.sketch-layer-actions { display: flex; gap: 2px; align-items: center; }
+.sketch-ui .sketch-layer-actions button:not([aria-label]) { width: auto; padding: 0 10px; font: inherit; font-size: var(--text-xs, 12px); }
+.sketch-ui .sketch-layer-actions .is-danger { margin-left: auto; }
+.sketch-ui .is-danger:hover:not(:disabled) { color: var(--danger, #d63c3c); }
+
+/* El lazo: la línea mientras se rodea y el recuadro de lo elegido. */
+.lasso-path { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.lasso-path path { fill: color-mix(in oklab, var(--accent) 8%, transparent); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.lasso-box {
+  position: absolute; border: 1.5px dashed var(--accent); border-radius: 6px; cursor: move; touch-action: none;
+  background: color-mix(in oklab, var(--accent) 4%, transparent);
+}
+.lasso-h { position: absolute; width: 18px; height: 18px; border-radius: 50%; background: var(--bg); border: 2px solid var(--accent); touch-action: none; }
+.lasso-h.is-scale { right: -10px; bottom: -10px; cursor: nwse-resize; }
+.lasso-h.is-rotate { left: 50%; top: -34px; translate: -50% 0; cursor: grab; }
+.lasso-h.is-rotate::after { content: ''; position: absolute; left: 50%; top: 16px; width: 1.5px; height: 14px; background: var(--accent); translate: -50% 0; }
+.lasso-bar {
+  position: absolute; translate: -50% 0; display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-radius: var(--radius-pill);
+  font-size: var(--text-sm, 13px); white-space: nowrap; animation: fade var(--dur-fast) var(--ease-out) both;
+}
+.sketch-ui .lasso-bar > button, .sketch-ui .lasso-colors > button { width: auto; padding: 0 10px; height: 32px; font: inherit; }
+.lasso-count { min-width: 22px; padding: 0 6px; color: var(--text-muted); font-variant-numeric: tabular-nums; text-align: center; }
+.lasso-colors { position: relative; }
+.lasso-swatches { position: absolute; top: 40px; left: 50%; translate: -50% 0; display: grid; grid-template-columns: repeat(6, 30px); gap: 2px; padding: 6px; border-radius: 14px; }
+.sketch-ui .lasso-swatches .draw-swatch { width: 30px; height: 30px; }
+.lasso-bar select { font: inherit; font-size: var(--text-xs, 12px); padding: 4px 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); max-width: 120px; }
+@media (max-width: 640px) {
+  .sketch-layers { left: auto; right: 8px; translate: none; top: 56px; }
+}
+
+/* El cuentagotas y Espacio para mover. */
+.board.is-picking .react-flow__pane, .board.is-picking .react-flow__node { cursor: copy; }
+.board[data-space] .react-flow__pane, .board[data-space] .react-flow__node { cursor: grab; }
+.sketch-ui .sketch-colors .sketch-dropper { width: 30px; height: 30px; }
+.sketch-picked {
+  position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; pointer-events: none;
+  background: var(--draw-c); box-shadow: 0 0 0 3px var(--bg), 0 4px 14px rgb(0 0 0 / 0.25);
+  animation: sketch-picked 0.9s var(--ease-out) both;
+}
+@keyframes sketch-picked { 0% { scale: 0.4; opacity: 0; } 20% { scale: 1; opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; translate: 0 -24px; } }
+
+/* Calco: las imágenes, debajo de las tarjetas y del dibujo. */
+.draw-traces { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
+.draw-traces img { position: absolute; max-width: none; user-select: none; }
+.trace-box { position: absolute; border: 1.5px dashed var(--accent); border-radius: 4px; cursor: move; touch-action: none; }
+.sketch-traces-empty { margin: 0; padding: 0 6px 4px; font-size: var(--text-xs, 12px); color: var(--text-muted); }
+.sketch-trace { cursor: default; }
+.sketch-trace img { width: 44px; height: 32px; object-fit: cover; border-radius: 6px; flex: none; }
+.sketch-trace input[type='range'] { flex: 1; min-width: 0; accent-color: var(--accent); }
+
+/* La regla. */
+.ruler {
+  position: absolute; transform-origin: center; border-radius: 10px; touch-action: none; cursor: move;
+  background: color-mix(in oklab, var(--surface-2, var(--bg)) 72%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--text) 22%, transparent), 0 6px 18px rgb(0 0 0 / 0.12);
+  backdrop-filter: blur(2px);
+}
+.ruler svg { position: absolute; inset: 0; pointer-events: none; }
+.ruler line { stroke: color-mix(in oklab, var(--text) 45%, transparent); stroke-width: 1; }
+.ruler-angle {
+  position: absolute; left: 50%; top: 50%; translate: -50% -50%; padding: 2px 8px; border-radius: var(--radius-pill);
+  font-size: var(--text-xs, 12px); font-variant-numeric: tabular-nums; color: var(--text); background: var(--bg); pointer-events: none;
+}
+.ruler-end { position: absolute; top: 50%; width: 26px; height: 26px; margin-top: -13px; border-radius: 50%; border: 2px solid var(--accent); background: var(--bg); cursor: grab; }
+.ruler-end.is-a { left: 10px; }
+.ruler-end.is-b { right: 10px; }

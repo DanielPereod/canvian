@@ -14,7 +14,64 @@ export type BoardNode =
 
 export type BoardEdge = { id: string; fromNode: string; toNode: string; label?: string; toEnd?: 'arrow' | 'none' };
 
-export type Board = { type: 'canvas'; nodes: BoardNode[]; edges: BoardEdge[]; drawings?: Drawing[] };
+// `drawings` solo va dentro al leer una nota pública: lo dibujado se guarda
+// aparte, trazo a trazo (ver strokes.ts), y el cuerpo solo dice si hay algo (`drawn`).
+// Las capas del modo dibujo, de abajo arriba (sin ninguna, una sola: «Capa 1»,
+// con id `base`), y el fondo del lienzo (sin `grid`, puntos).
+export type Layer = { id: string; name: string; hidden?: boolean; locked?: boolean; opacity?: number };
+export type Grid = 'dots' | 'lines' | 'none';
+// Imágenes para calcar: debajo de todo, solo en el modo dibujo. `locked`, fija.
+export type Trace = { id: string; src: string; x: number; y: number; w: number; h: number; opacity?: number; locked?: boolean };
+export type Board = { type: 'canvas'; nodes: BoardNode[]; edges: BoardEdge[]; drawings?: Drawing[]; drawn?: boolean; layers?: Layer[]; grid?: Grid; traces?: Trace[] };
+
+function cleanTraces(v: unknown): Trace[] {
+  if (!Array.isArray(v)) return [];
+  const n = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
+  return v
+    .filter((t): t is Trace => !!t && typeof t.id === 'string' && typeof t.src === 'string' && t.src.length < 2000 && [t.x, t.y, t.w, t.h].every(n) && t.w > 0 && t.h > 0)
+    .map((t) => ({
+      id: t.id,
+      src: t.src,
+      x: t.x,
+      y: t.y,
+      w: t.w,
+      h: t.h,
+      ...(n(t.opacity) && t.opacity! >= 0.05 && t.opacity! <= 1 ? { opacity: t.opacity } : {}),
+      ...(t.locked === true ? { locked: true } : {}),
+    }));
+}
+
+export const BASE_LAYER = 'base';
+export const layersOf = (b: { layers?: Layer[] }): Layer[] => (b.layers?.length ? b.layers : [{ id: BASE_LAYER, name: 'Capa 1' }]);
+
+/** Lo dibujado que se ve, capa a capa (sin las escondidas): para lo que se pinta en SVG. */
+export function shownDrawings(b: Board): Drawing[] {
+  const list = b.drawings ?? [];
+  if (!b.layers?.length) return list;
+  const rank = new Map(b.layers.map((l, i) => [l.id, i]));
+  const first = rank.has(BASE_LAYER) ? BASE_LAYER : b.layers[0].id;
+  const hidden = new Set(b.layers.filter((l) => l.hidden).map((l) => l.id));
+  const of = (d: Drawing) => (rank.has(d.layer ?? BASE_LAYER) ? (d.layer ?? BASE_LAYER) : first);
+  return list
+    .map((d, i) => ({ d, i, l: of(d) }))
+    .filter((x) => !hidden.has(x.l))
+    .sort((x, y) => rank.get(x.l)! - rank.get(y.l)! || x.i - y.i)
+    .map((x) => x.d);
+}
+
+function cleanLayers(v: unknown): Layer[] {
+  if (!Array.isArray(v)) return [];
+  const seen = new Set<string>();
+  return v
+    .filter((l): l is Layer => !!l && typeof l.id === 'string' && l.id.length <= 60 && typeof l.name === 'string' && !seen.has(l.id) && !!seen.add(l.id))
+    .map((l) => ({
+      id: l.id,
+      name: l.name.slice(0, 80),
+      ...(l.hidden === true ? { hidden: true } : {}),
+      ...(l.locked === true ? { locked: true } : {}),
+      ...(typeof l.opacity === 'number' && l.opacity >= 0.05 && l.opacity < 1 ? { opacity: l.opacity } : {}),
+    }));
+}
 
 export const emptyBoard = (): Board => ({ type: 'canvas', nodes: [], edges: [] });
 
@@ -24,7 +81,18 @@ export function parseBoard(bodyJson: string | null): Board {
     const v = JSON.parse(bodyJson) as Partial<Board>;
     if (v && v.type === 'canvas' && Array.isArray(v.nodes)) {
       const drawings = cleanDrawings(v.drawings);
-      return { type: 'canvas', nodes: v.nodes, edges: Array.isArray(v.edges) ? v.edges : [], ...(drawings.length ? { drawings } : {}) };
+      const layers = cleanLayers(v.layers);
+      const traces = cleanTraces(v.traces);
+      return {
+        type: 'canvas',
+        nodes: v.nodes,
+        edges: Array.isArray(v.edges) ? v.edges : [],
+        ...(drawings.length ? { drawings } : {}),
+        ...(v.drawn === true ? { drawn: true } : {}),
+        ...(layers.length ? { layers } : {}),
+        ...(v.grid === 'lines' || v.grid === 'none' ? { grid: v.grid } : {}),
+        ...(traces.length ? { traces } : {}),
+      };
     }
   } catch {
     // Un cuerpo roto se abre vacío en vez de romper la hoja.
@@ -74,7 +142,12 @@ export function mergeBoards(base: Board, local: Board, remote: Board, known: Set
   const ids = new Set(nodes.map((n) => n.id));
   const edges = mergeList(base.edges, local.edges, remote.edges, known).filter((e) => ids.has(e.fromNode) && ids.has(e.toNode));
   const drawings = mergeList(base.drawings ?? [], local.drawings ?? [], remote.drawings ?? [], known);
-  return { type: 'canvas', nodes, edges, ...(drawings.length ? { drawings } : {}) };
+  // Las capas, el fondo y los calcos, enteros: los de fuera si allí han cambiado.
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const layers = same(remote.layers, base.layers) ? local.layers : remote.layers;
+  const grid = same(remote.grid, base.grid) ? local.grid : remote.grid;
+  const traces = same(remote.traces, base.traces) ? local.traces : remote.traces;
+  return { type: 'canvas', nodes, edges, ...(drawings.length ? { drawings } : {}), ...(layers?.length ? { layers } : {}), ...(grid ? { grid } : {}), ...(traces?.length ? { traces } : {}) };
 }
 
 // Los ids de todo lo que hay en un lienzo (tarjetas, flechas y dibujos).

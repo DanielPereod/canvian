@@ -10,6 +10,7 @@ import { sendMedia } from './media.js';
 import { tablesOf } from '../databases/model.js';
 import { runQuery } from '../databases/query.js';
 import { localDay } from './databases.js';
+import { withDrawings } from '../strokes.js';
 
 // Notas públicas. Desde la app (con sesión) se crea, cambia o quita el enlace
 // de una nota; desde fuera (sin sesión), quien tenga el enlace la lee, después
@@ -214,7 +215,7 @@ export function publicRoutes(db: Db, mediaDir?: string) {
         title: n.title,
         // La madre solo si también se ve; la compartida va arriba del todo.
         parentId: n.id !== s.noteId && n.zoneId && ids.has(n.zoneId) ? n.zoneId : null,
-        bodyJson: publicMedia(slug, n.bodyJson),
+        bodyJson: publicMedia(slug, n.kind === 'canvas' ? withDrawings(db, n.id, n.bodyJson) : n.bodyJson),
         cover: publicMedia(slug, n.cover),
         updatedAt: n.updatedAt,
       })),

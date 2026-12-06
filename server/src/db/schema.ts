@@ -405,3 +405,24 @@ export const nbReviews = sqliteTable(
   },
   (t) => [index('idx_nb_reviews_card').on(t.cardId, t.reviewedAt)],
 );
+
+// Lo dibujado a mano en un canvas, trazo a trazo (ver web/src/canvas/board/draw.ts).
+// Va aparte del JSON del canvas para guardar y avisar solo lo que cambia: un
+// dibujo de verdad son miles de trazos. `data` es el trazo en JSON (null si se
+// borró: así los demás dispositivos se enteran), `z` su orden (lo de mayor z
+// se pinta encima) y `rev` cuenta los cambios de cada canvas, para pedir solo
+// lo que ha cambiado desde la última vez.
+export const canvasStrokes = sqliteTable(
+  'canvas_strokes',
+  {
+    noteId: text('note_id')
+      .notNull()
+      .references(() => notes.id, { onDelete: 'cascade' }),
+    id: text('id').notNull(),
+    z: real('z').notNull().default(0),
+    data: text('data'),
+    rev: integer('rev').notNull(),
+    updatedAt: text('updated_at').notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.noteId, t.id] }), index('idx_canvas_strokes_rev').on(t.noteId, t.rev)],
+);
