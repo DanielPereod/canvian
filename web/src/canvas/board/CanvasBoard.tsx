@@ -31,13 +31,13 @@ import { ulid } from 'ulidx';
 import type { NoteRow } from '../../api';
 import { fileExt, fileSize, openFile, uploadMedia } from '../media';
 import { BASE_LAYER, boardIds, shownDrawings, boardText, groupAround, inside, layersOf, mergeBoards, parseBoard, type Board, type BoardNode, type Grid, type Layer } from './board';
-import { cleanDrawings, constrain, drawingBox, fontSize, insideLasso, isDrawColor, recognize, splitPen, strokeDiameter, tidy, transform, translate, type Affine, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
+import { cleanDrawings, constrain, drawPaint, drawingBox, fontSize, insideLasso, isDrawColor, recognize, splitPen, strokeDiameter, tidy, transform, translate, type Affine, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
 import { DrawBar, DrawLayer, type Typing } from './Draw';
 import { StrokeSync, draftSender } from './strokes';
 import { StrokeCanvas, type LiveInk } from './StrokeCanvas';
 import { StrokeIndex, colorReader, inkBox, paintInk } from './paint';
 import { LassoBox, LayersPanel } from './SketchLayers';
-import { SKETCH_ICON, SketchTop, SketchTray, SketchWheel, loadSketch, saveSketch, slotStyle, type SketchPrefs } from './Sketch';
+import { SKETCH_COLORS, SKETCH_ICON, SketchTop, SketchTray, SketchWheel, loadSketch, saveSketch, slotStyle, type SketchPrefs } from './Sketch';
 import { onLive } from '../../live';
 import { BoardNav } from './BoardNav';
 import { BoardMenu, cardTint, type BoardMenuItem } from './BoardMenu';
@@ -870,7 +870,10 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   const [sketch, setSketch] = useState(false);
   const [hideCards, setHideCards] = useState(false);
   const [sketchPrefs, setSketchPrefsState] = useState(loadSketch);
+  const sketchPrefsRef = useRef(sketchPrefs);
+  sketchPrefsRef.current = sketchPrefs;
   const setSketchPrefs = (next: SketchPrefs) => {
+    sketchPrefsRef.current = next;
     setSketchPrefsState(next);
     saveSketch(next);
   };
@@ -924,6 +927,39 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   }, [drawings, layersOpen, layersKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // Los textos de las capas escondidas tampoco se ven.
   const shownDrawings = useMemo(() => (layers.some((l) => l.hidden) ? drawings.filter((d) => inkIndex.shows(d)) : drawings), [drawings, layersKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // El cuentagotas: el color del trazo de encima pasa al pincel en uso. Con
+  // el botón del panel, el siguiente toque; con el dedo, una pulsación larga.
+  const [picking, setPicking] = useState(false);
+  const [dropped, setDropped] = useState<{ x: number; y: number; color: string } | null>(null);
+  const pickColorAt = (clientX: number, clientY: number) => {
+    const p = flow.screenToFlowPosition({ x: clientX, y: clientY });
+    let id: string | null = inkIndex.at(p.x, p.y, 10 / flow.getZoom())[0] ?? null;
+    if (!id) for (const el of document.elementsFromPoint(clientX, clientY)) id ??= (el as HTMLElement).dataset?.drawId ?? null;
+    const d = id ? drawingsRef.current.find((x) => x.id === id) : undefined;
+    setPicking(false);
+    if (!d) return false;
+    const prefs = sketchPrefsRef.current;
+    setSketchPrefs({
+      ...prefs,
+      slots: prefs.slots.map((x, i) => (i === prefs.active ? { ...x, color: d.color } : x)),
+      recent: d.color.startsWith('#') && !SKETCH_COLORS.includes(d.color) ? [d.color, ...prefs.recent.filter((c) => c !== d.color)].slice(0, 6) : prefs.recent,
+    });
+    const r = host.current!.getBoundingClientRect();
+    setDropped({ x: clientX - r.left, y: clientY - r.top, color: d.color });
+    if (tool !== 'pen') pickTool('pen');
+    return true;
+  };
+  useEffect(() => {
+    if (!dropped) return;
+    const t = setTimeout(() => setDropped(null), 900);
+    return () => clearTimeout(t);
+  }, [dropped]);
+  const longPress = useRef<{ pointer: number; x: number; y: number; timer: number } | null>(null);
+  const stopLongPress = () => {
+    if (longPress.current) clearTimeout(longPress.current.timer);
+    longPress.current = null;
+  };
 
   // El lazo: lo elegido y su recuadro (en el lienzo).
   const [lasso, setLassoState] = useState<Set<string>>(new Set());
@@ -1184,6 +1220,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     setTool(on ? 'pen' : 'select');
     setLasso(new Set());
     setLayersOpen(false);
+    setPicking(false);
     if (!on) setHideCards(false);
   };
 
@@ -1343,6 +1380,15 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       return;
     }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // Con Espacio apretado, el ratón mueve el lienzo (como en las apps de dibujo).
+    if (e.pointerType === 'mouse' && spaceDown.current) {
+      pan.current = { pointer: e.pointerId, vp: flow.getViewport(), x: e.clientX, y: e.clientY };
+      return;
+    }
+    if (picking) {
+      pickColorAt(e.clientX, e.clientY);
+      return;
+    }
     // El primer lápiz que se ve enciende «solo lápiz» (se puede apagar en la barra).
     if (e.pointerType === 'pen' && !penSeen) setPenOnly(true);
     const penMode = penOnlyRef.current || (e.pointerType === 'pen' && !penSeen);
@@ -1355,6 +1401,27 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
         const [a, b] = [...pointers.current.values()];
         pinch.current = { vp: flow.getViewport(), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
       } else pan.current = { pointer: e.pointerId, vp: flow.getViewport(), x: e.clientX, y: e.clientY };
+      // Un dedo quieto un rato: cuentagotas.
+      stopLongPress();
+      if (sketch && pointers.current.size === 1) {
+        const id = e.pointerId;
+        const [x, y] = [e.clientX, e.clientY];
+        longPress.current = {
+          pointer: id,
+          x,
+          y,
+          timer: window.setTimeout(() => {
+            longPress.current = null;
+            if (pointers.current.size !== 1 || !pointers.current.has(id)) return;
+            if (pickColorAt(x, y)) {
+              const vp = pan.current?.vp;
+              if (vp) flow.setViewport(vp);
+              pan.current = null;
+              pointers.current.delete(id);
+            }
+          }, 550),
+        };
+      }
       return;
     }
     // Con solo lápiz, el lápiz no cuenta como «dedo»: un toque de la mano no corta el trazo.
@@ -1462,6 +1529,8 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       }
     }
     tapMove(e);
+    const lp = longPress.current;
+    if (lp && (lp.pointer !== e.pointerId || Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 10)) stopLongPress();
     if (pan.current?.pointer === e.pointerId) {
       const { vp, x, y } = pan.current;
       flow.setViewport({ x: vp.x + e.clientX - x, y: vp.y + e.clientY - y, zoom: vp.zoom });
@@ -1580,6 +1649,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
 
   const onDrawUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     tapUp(e);
+    if (longPress.current?.pointer === e.pointerId) stopLongPress();
     if (pan.current?.pointer === e.pointerId) pan.current = null;
     pointers.current.delete(e.pointerId);
     // Hasta levantar todos los dedos no se vuelve a dibujar.
@@ -1628,6 +1698,21 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       if (lassoRef.current.size && (e.key === 'Escape' || e.key === 'Delete' || e.key === 'Backspace')) e.key === 'Escape' ? setLasso(new Set()) : lassoDelete();
       else if (mod && !e.shiftKey && e.code === 'KeyD' && lassoRef.current.size) lassoDuplicate();
       else if (!mod && !e.altKey && !e.shiftKey && e.code === 'KeyD') toggleSketch();
+      // Las teclas de las apps de dibujo: B pincel, E goma, L lazo, I cuentagotas, [ ] grosor.
+      else if (sketch && !mod && !e.altKey && e.code === 'KeyB') pickTool('pen');
+      else if (sketch && !mod && !e.altKey && e.code === 'KeyE') pickTool(e.shiftKey ? 'cut' : 'eraser');
+      else if (sketch && !mod && !e.altKey && e.code === 'KeyL') pickTool('lasso');
+      else if (sketch && !mod && !e.altKey && e.code === 'KeyI') {
+        if (!drawing) pickTool('pen');
+        setPicking((v) => !v);
+      }
+      else if (sketch && !mod && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+        const prefs = sketchPrefsRef.current;
+        const slot = prefs.slots[prefs.active];
+        const w = Math.round(Math.min(60, Math.max(0.5, slot.w * (e.code === 'BracketRight' ? 1.25 : 0.8))) * 10) / 10;
+        setSketchPrefs({ ...prefs, slots: prefs.slots.map((x, i) => (i === prefs.active ? { ...x, w } : x)) });
+      }
+      else if (sketch && picking && e.key === 'Escape') setPicking(false);
       else if (e.key === 'Escape' && sketch && !sel && !typingRef.current) toggleSketch(false);
       else if (mod && e.code === 'KeyZ') e.shiftKey ? redo() : undo();
       else if (mod && !e.shiftKey && e.code === 'KeyY') redo();
@@ -1654,6 +1739,32 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
+  // Espacio apretado: arrastrar con el ratón mueve el lienzo.
+  const spaceDown = useRef(false);
+  useEffect(() => {
+    if (!sketch) return;
+    const down = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || isTyping(e.target)) return;
+      e.preventDefault();
+      if (!spaceDown.current) host.current?.setAttribute('data-space', '');
+      spaceDown.current = true;
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      spaceDown.current = false;
+      host.current?.removeAttribute('data-space');
+    };
+    const blur = () => up({ code: 'Space' } as KeyboardEvent);
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
+    return () => {
+      blur();
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', blur);
+    };
+  }, [sketch]);
 
   const ctx: Ctx = { rows: byId, onOpenNote, setData, onBodyClick };
   const picked = nodes.filter((n) => n.selected);
@@ -1795,7 +1906,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   return (
     <div
       ref={host}
-      className={`board${drawing ? ' is-drawing' : ''}${sketch ? ' is-sketch' : ''}${sketch && hideCards ? ' is-cards-hidden' : ''}`}
+      className={`board${drawing ? ' is-drawing' : ''}${sketch ? ' is-sketch' : ''}${sketch && hideCards ? ' is-cards-hidden' : ''}${picking ? ' is-picking' : ''}`}
       data-tool={tool}
       // La hoja deja el Esc al lienzo mientras haya herramienta, dibujo o tarjetas elegidas.
       data-esc={tool !== 'select' || sel || count ? '' : undefined}
@@ -2026,7 +2137,13 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
             }}
             onCorner={(corner) => setSketchPrefs({ ...sketchPrefs, corner })}
             onRecent={(c) => setSketchPrefs({ ...sketchPrefs, recent: [c, ...sketchPrefs.recent.filter((x) => x !== c)].slice(0, 6) })}
+            picking={picking}
+            onPick={() => {
+              if (!drawing) pickTool('pen');
+              setPicking((v) => !v);
+            }}
           />
+          {dropped && <span className={`sketch-picked ${drawPaint(dropped.color as DrawColor).cls}`} style={{ ...drawPaint(dropped.color as DrawColor).style, left: dropped.x, top: dropped.y }} />}
         </div>
       ) : (
       <DrawBar

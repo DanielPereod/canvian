@@ -190,9 +190,11 @@ type WheelProps = {
   onSlotChange: (s: Slot) => void;
   onCorner: (c: Corner) => void;
   onRecent: (c: string) => void;
+  picking: boolean;
+  onPick: () => void;
 };
 
-export function SketchWheel({ prefs, canUndo, canRedo, onUndo, onRedo, onSlotChange, onCorner, onRecent }: WheelProps) {
+export function SketchWheel({ prefs, canUndo, canRedo, onUndo, onRedo, onSlotChange, onCorner, onRecent, picking, onPick }: WheelProps) {
   const [open, setOpen] = useState(false);
   const slot = prefs.slots[prefs.active];
   const ref = useRef<HTMLDivElement>(null);
@@ -251,7 +253,19 @@ export function SketchWheel({ prefs, canUndo, canRedo, onUndo, onRedo, onSlotCha
       onPointerUp={onUp}
       onPointerCancel={onUp}
     >
-      {open && <SketchPanel slot={slot} recent={prefs.recent} onChange={onSlotChange} onRecent={onRecent} />}
+      {open && (
+        <SketchPanel
+          slot={slot}
+          recent={prefs.recent}
+          onChange={onSlotChange}
+          onRecent={onRecent}
+          picking={picking}
+          onPick={() => {
+            onPick();
+            setOpen(false);
+          }}
+        />
+      )}
       <div className="sketch-ring surface-2" title={t('Arrastra el borde para llevarla a otra esquina')}>
         <button className="sketch-ring-undo" title={`${t('Deshacer')} (Ctrl Z)`} aria-label={t('Deshacer')} disabled={!canUndo} onClick={onUndo}>
           {UNDO}
@@ -274,7 +288,16 @@ const W_MAX = 60;
 const toSlider = (w: number) => Math.round((Math.log(w / W_MIN) / Math.log(W_MAX / W_MIN)) * 1000);
 const fromSlider = (v: number) => Math.round(W_MIN * Math.pow(W_MAX / W_MIN, v / 1000) * 10) / 10;
 
-function SketchPanel({ slot, recent, onChange, onRecent }: { slot: Slot; recent: string[]; onChange: (s: Slot) => void; onRecent: (c: string) => void }) {
+type PanelProps = { slot: Slot; recent: string[]; onChange: (s: Slot) => void; onRecent: (c: string) => void; picking: boolean; onPick: () => void };
+
+const DROPPER = icon(
+  <>
+    <path d="M14.5 5.5l4 4M16.6 3.4a2 2 0 0 1 2.8 0l1.2 1.2a2 2 0 0 1 0 2.8l-2.3 2.3-4-4z" />
+    <path d="M13.5 8.5 5.6 16.4 5 19l2.6-.6 7.9-7.9" />
+  </>,
+);
+
+function SketchPanel({ slot, recent, onChange, onRecent, picking, onPick }: PanelProps) {
   const set = (patch: Partial<Slot>) => onChange({ ...slot, ...patch });
   const colors = [...SKETCH_COLORS, ...recent.filter((c) => !SKETCH_COLORS.includes(c as DrawColor))] as DrawColor[];
   return (
@@ -332,6 +355,9 @@ function SketchPanel({ slot, recent, onChange, onRecent }: { slot: Slot; recent:
             onRecent(c);
           }}
         />
+        <button className={`sketch-dropper${picking ? ' is-on' : ''}`} title={t('Cuentagotas: toca un trazo para usar su color (I, o mantén el dedo)')} aria-label={t('Cuentagotas')} aria-pressed={picking} onClick={onPick}>
+          {DROPPER}
+        </button>
       </div>
     </div>
   );
