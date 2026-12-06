@@ -22,7 +22,7 @@ type Style = { color: DrawColor; size: DrawSize; layer?: string };
 export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse';
 
 // Los pinceles del modo dibujo (sin `brush`, el bolígrafo de siempre).
-export const BRUSHES = ['pen', 'pencil', 'marker', 'highlighter'] as const;
+export const BRUSHES = ['pen', 'nib', 'pencil', 'marker', 'highlighter'] as const;
 export type Brush = (typeof BRUSHES)[number];
 
 export type Drawing =
@@ -150,9 +150,14 @@ function penPoints(pts: number[]) {
 }
 
 // Cómo responde cada pincel a la presión y a la velocidad.
-const BRUSH_FEEL: Record<Brush, { thinning: number; smoothing: number; streamline: number }> = {
+export const BRUSH_FEEL: Record<Brush, { thinning: number; smoothing: number; streamline: number; easing?: (p: number) => number }> = {
   // Bolígrafo: se adelgaza con poca presión (el de siempre).
   pen: { thinning: 0.55, smoothing: 0.5, streamline: 0.45 },
+  // Pluma: la presión manda. Apenas apoyada deja un hilo; apretando, el
+  // trazo entero. La curva abre el tramo de en medio, que es donde suele
+  // moverse la mano, para que la diferencia se vea. Con el dedo o el ratón,
+  // la velocidad hace de presión: deprisa, fino; despacio, grueso.
+  nib: { thinning: 0.9, smoothing: 0.55, streamline: 0.4, easing: (p) => Math.sin((p * Math.PI) / 2) ** 1.6 },
   // Lápiz: fino y nervioso, cambia poco de grosor; lleva grano al pintarse.
   pencil: { thinning: 0.25, smoothing: 0.35, streamline: 0.3 },
   // Rotulador y resaltador: el mismo grosor de principio a fin, muy suaves.
