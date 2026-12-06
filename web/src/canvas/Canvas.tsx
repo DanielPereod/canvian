@@ -1056,7 +1056,7 @@ export function Canvas({ profile, shell }: { profile: Profile; shell: Shell }) {
     setFocusId(back);
     setBackAsColl(back);
     // Una nota nueva que se queda vacía no se guarda.
-    if ((focused.kind === 'canvas' ? !focused.title?.trim() && !parseBoard(focused.bodyJson).nodes.length : !focused.bodyText?.trim() && !hasMedia(focused.bodyJson)) && !links.some((l) => l.source === id || l.target === id) && !hasData(focused) && !family.count(id)) removeNotes([id]);
+    if ((focused.kind === 'canvas' ? !focused.title?.trim() && !parseBoard(focused.bodyJson).nodes.length && !parseBoard(focused.bodyJson).drawn : !focused.bodyText?.trim() && !hasMedia(focused.bodyJson)) && !links.some((l) => l.source === id || l.target === id) && !hasData(focused) && !family.count(id)) removeNotes([id]);
   };
 
   // ── Barra lateral, ruta y la colección ──────────────────────────────

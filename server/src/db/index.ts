@@ -4,6 +4,7 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { fileURLToPath } from 'node:url';
 import * as schema from './schema.js';
 import { migrateTaskNotes } from './tasks.js';
+import { absorbAllDrawings } from '../strokes.js';
 
 export type Db = BetterSQLite3Database<typeof schema>;
 
@@ -17,6 +18,7 @@ export function openDb(path: string): Db {
   const db = drizzle(sqlite, { schema });
   migrate(db, { migrationsFolder });
   migrateTaskNotes(sqlite);
+  absorbAllDrawings(db);
   return db;
 }
 

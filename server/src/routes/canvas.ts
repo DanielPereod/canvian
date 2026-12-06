@@ -4,6 +4,7 @@ import { ulid } from 'ulidx';
 import { z } from 'zod';
 import type { Db } from '../db/index.js';
 import { edges, mailLinks, notes, profiles } from '../db/schema.js';
+import { absorbDrawings } from '../strokes.js';
 
 // Las tareas no son notas: son las casillas «- [ ]» de su texto.
 const KINDS = ['text', 'canvas', 'link', 'image', 'checklist', 'code'] as const;
@@ -111,11 +112,17 @@ export function canvasRoutes(db: Db) {
     const body = noteCreate.safeParse(await json(c.req));
     if (!body.success) return c.json({ error: 'Nota no válida' }, 400);
     const { id, ...values } = body.data;
-    const row = db
-      .insert(notes)
-      .values({ kind: 'text', ...values, id: id ?? ulid(), profileId })
-      .returning()
-      .get();
+    // Lo dibujado en un canvas va en su tabla (ver strokes.ts), no en el JSON.
+    const row = db.transaction((tx) => {
+      const made = tx
+        .insert(notes)
+        .values({ kind: 'text', ...values, id: id ?? ulid(), profileId })
+        .returning()
+        .get();
+      if (made.kind !== 'canvas') return made;
+      const bodyJson = absorbDrawings(tx, made.id, made.bodyJson);
+      return bodyJson === made.bodyJson ? made : tx.update(notes).set({ bodyJson }).where(eq(notes.id, made.id)).returning().get()!;
+    });
     return c.json(row, 201);
   });
 
@@ -136,12 +143,21 @@ export function canvasRoutes(db: Db) {
   r.patch('/notes/:id', async (c) => {
     const body = notePatch.safeParse(await json(c.req));
     if (!body.success) return c.json({ error: 'Cambios no válidos' }, 400);
-    const row = db
-      .update(notes)
-      .set({ ...body.data, updatedAt: nowIso() })
-      .where(and(eq(notes.id, c.req.param('id')), isNull(notes.deletedAt)))
-      .returning()
-      .get();
+    const id = c.req.param('id');
+    const row = db.transaction((tx) => {
+      const patch = { ...body.data };
+      // Una pestaña sin recargar aún manda los dibujos dentro del canvas: a su tabla.
+      if (patch.bodyJson?.includes('"drawings"')) {
+        const kind = patch.kind ?? tx.select({ kind: notes.kind }).from(notes).where(eq(notes.id, id)).get()?.kind;
+        if (kind === 'canvas') patch.bodyJson = absorbDrawings(tx, id, patch.bodyJson) ?? null;
+      }
+      return tx
+        .update(notes)
+        .set({ ...patch, updatedAt: nowIso() })
+        .where(and(eq(notes.id, id), isNull(notes.deletedAt)))
+        .returning()
+        .get();
+    });
     return row ? c.json(row) : c.json({ error: 'Nota no encontrada' }, 404);
   });
 

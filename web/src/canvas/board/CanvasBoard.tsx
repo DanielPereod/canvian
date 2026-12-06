@@ -31,8 +31,10 @@ import { ulid } from 'ulidx';
 import type { NoteRow } from '../../api';
 import { fileExt, fileSize, openFile, uploadMedia } from '../media';
 import { boardIds, boardText, groupAround, inside, mergeBoards, parseBoard, type Board, type BoardNode } from './board';
-import { constrain, drawingBox, fontSize, isDrawColor, tidy, translate, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
+import { cleanDrawings, constrain, drawingBox, fontSize, isDrawColor, tidy, translate, type DrawColor, type DrawSize, type Drawing, type ShapeKind, type Tool } from './draw';
 import { DrawBar, DrawLayer, type Typing } from './Draw';
+import { StrokeSync, draftSender } from './strokes';
+import { onLive } from '../../live';
 import { BoardNav } from './BoardNav';
 import { BoardMenu, cardTint, type BoardMenuItem } from './BoardMenu';
 import { NavIcon } from '../Biblioteca';
@@ -324,11 +326,13 @@ const fromFlow = (nodes: Node<Data>[], edges: Edge[], drawings: Drawing[]): Boar
 });
 
 // El cuerpo guardado tal y como lo escribiría este lienzo, para comparar.
+// Los dibujos no van en el cuerpo (ver strokes.ts): solo si hay alguno.
 const normalJson = (bodyJson: string | null) => {
   const b = parseBoard(bodyJson);
   const f = toFlow(b);
-  return JSON.stringify(fromFlow(f.nodes, f.edges, b.drawings ?? []));
+  return savedJson(fromFlow(f.nodes, f.edges, []), !!b.drawn);
 };
+const savedJson = (b: Board, drawn: boolean) => JSON.stringify({ ...b, ...(drawn ? { drawn: true } : {}) });
 
 // Color y grosor con los que se dibuja, recordados en este navegador.
 const STYLE_KEY = 'canvian:draw';
@@ -412,7 +416,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   const initial = useMemo(() => toFlow(initialBoard), [initialBoard]);
   const [nodes, setNodes] = useState<Node<Data>[]>(initial.nodes);
   const [edges, setEdges] = useState<Edge[]>(initial.edges);
-  const [drawings, setDrawings] = useState<Drawing[]>(initialBoard.drawings ?? []);
+  const [drawings, setDrawings] = useState<Drawing[]>([]);
   const flow = useReactFlow();
   const store = useStoreApi();
   const host = useRef<HTMLDivElement>(null);
@@ -420,7 +424,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
 
   // Guardar al rato de dejar de tocar; lo que se está escribiendo no cuenta.
   const first = useRef(true);
-  const lastDrawn = useRef(JSON.stringify(initialBoard.drawings ?? []));
+  const lastDrawn = useRef('[]');
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
   // Al cerrar la hoja se guarda lo que quedara pendiente.
@@ -430,7 +434,10 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     pending.current = null;
   };
   useEffect(() => flush, []);
+  // Todo el lienzo, para deshacer; al servidor va sin los dibujos (van trazo a trazo).
   const boardJson = JSON.stringify(fromFlow(nodes, edges, drawings));
+  const bodyText = boardText(fromFlow(nodes, edges, drawings), byId);
+  const lastText = useRef(note.bodyText ?? '');
   // Lo último que se sabe que hay guardado: lo que se guardó desde aquí o lo
   // que llegó de otro dispositivo.
   const synced = useRef(normalJson(note.bodyJson));
@@ -445,22 +452,32 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     }
     const json = boardJson;
     const board = JSON.parse(json) as Board;
+    const drawn = JSON.stringify(board.drawings ?? []);
+    // Lo que había dibujado acaba de llegar del servidor: es el punto de partida.
+    if (loadedNow.current) {
+      loadedNow.current = false;
+      hist.current = { stack: [json], at: 0 };
+      lastDrawn.current = drawn;
+      setHistTick((n) => n + 1);
+    }
     // Cada trazo es un paso de deshacer al momento; lo demás (arrastrar
     // tarjetas, escribir) cuenta al dejar de tocar.
-    const drawn = JSON.stringify(board.drawings ?? []);
     if (drawn !== lastDrawn.current && gesture.current?.kind !== 'move') record(json);
     lastDrawn.current = drawn;
+    const save = savedJson({ ...board, drawings: undefined }, (board.drawings ?? []).length > 0);
+    const text = bodyText;
     // Lo que acaba de llegar de fuera ya está guardado: no se devuelve.
-    if (json === synced.current) {
+    if (save === synced.current && text === lastText.current) {
       pending.current = null;
       record(json);
       return;
     }
     pending.current = () => {
       record(json);
-      synced.current = json;
+      synced.current = save;
+      lastText.current = text;
       for (const id of boardIds(board)) known.current.add(id);
-      onSaveRef.current({ bodyJson: json, bodyText: boardText(board, byId) });
+      onSaveRef.current({ bodyJson: save, bodyText: text });
     };
     const t = setTimeout(flush, 450);
     return () => clearTimeout(t);
@@ -483,8 +500,8 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     setRemote(null);
     const localNodes = flow.getNodes() as Node<Data>[];
     const localEdges = flow.getEdges();
-    const local = fromFlow(localNodes, localEdges, drawingsRef.current);
-    const theirs = parseBoard(remote);
+    const local = fromFlow(localNodes, localEdges, []);
+    const theirs = { ...parseBoard(remote), drawings: undefined };
     const merged = mergeBoards(parseBoard(base.current), local, theirs, known.current);
     base.current = synced.current = remote;
     for (const id of boardIds(theirs)) known.current.add(id);
@@ -510,12 +527,98 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
         return o && o.source === e.source && o.target === e.target && !o.markerEnd === !e.markerEnd ? o : { ...e, selected: o?.selected };
       }),
     );
-    setDrawings(merged.drawings ?? []);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remote, busy]);
 
+  // ── Los dibujos: trazo a trazo con el servidor (ver strokes.ts) ──
+  const strokes = useMemo(() => new StrokeSync(note.id, onError), [note.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [loaded, setLoaded] = useState(false);
+  const loadedNow = useRef(false);
+  useEffect(() => {
+    let gone = false;
+    strokes.load().then(
+      (got) => {
+        if (gone) return;
+        const ids = new Set(got.map((d) => d.id));
+        loadedNow.current = got.length > 0 && !drawingsRef.current.length;
+        setDrawings((ds) => [...got, ...ds.filter((d) => !ids.has(d.id))]);
+        setLoaded(true);
+      },
+      (e) => {
+        if (gone) return;
+        // Sin poder leerlos no se guarda nada encima: el próximo aviso lo reintenta.
+        onError(e);
+      },
+    );
+    return () => {
+      gone = true;
+      void strokes.flush();
+    };
+  }, [strokes]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (loaded) strokes.changed(drawings);
+  }, [drawings, loaded, strokes]);
+  // Al irse de la pestaña (el móvil puede cerrarla sin avisar), se manda lo pendiente.
+  useEffect(() => {
+    const away = () => document.visibilityState === 'hidden' && void strokes.flush();
+    document.addEventListener('visibilitychange', away);
+    return () => document.removeEventListener('visibilitychange', away);
+  }, [strokes]);
+
+  // Lo que otros dibujan ahora mismo, antes de soltar (se va al guardarse).
+  const [ghosts, setGhosts] = useState<Map<string, { d: Drawing; at: number }>>(new Map());
+  const pullStrokes = useCallback(async () => {
+    if (!loaded) {
+      // La primera lectura falló: se vuelve a intentar entera.
+      const got = await strokes.load().catch(() => null);
+      if (!got) return;
+      const ids = new Set(got.map((d) => d.id));
+      loadedNow.current = got.length > 0 && !drawingsRef.current.length;
+      setDrawings((ds) => [...got, ...ds.filter((d) => !ids.has(d.id))]);
+      setLoaded(true);
+      return;
+    }
+    const next = await strokes.pull(() => drawingsRef.current);
+    if (!next) return;
+    setDrawings(next);
+    const ids = new Set(next.map((d) => d.id));
+    setGhosts((g) => ([...g.keys()].some((id) => ids.has(id)) ? new Map([...g].filter(([id]) => !ids.has(id))) : g));
+  }, [loaded, strokes]);
+  useEffect(
+    () =>
+      onLive((scope, e) => {
+        if (scope === 'canvas' || (scope === 'strokes' && e?.noteId === note.id)) void pullStrokes();
+        if (scope === 'draft' && e?.noteId === note.id) {
+          const s = e.stroke as { id?: unknown; d?: unknown } | undefined;
+          if (!s || typeof s.id !== 'string') return;
+          const [d] = s.d ? cleanDrawings([s.d]) : [];
+          const id = s.id;
+          if (drawingsRef.current.some((x) => x.id === id)) return;
+          setGhosts((g) => {
+            const out = new Map(g);
+            if (d && d.id === id) out.set(id, { d, at: Date.now() });
+            else out.delete(id);
+            return out;
+          });
+        }
+      }),
+    [note.id, pullStrokes],
+  );
+  // Un trazo a medias del que no se vuelve a saber (se cortó la conexión) se va solo.
+  useEffect(() => {
+    if (!ghosts.size) return;
+    const t = setInterval(() => {
+      setGhosts((g) => {
+        const now = Date.now();
+        const keep = [...g].filter(([, v]) => now - v.at < 5000);
+        return keep.length === g.size ? g : new Map(keep);
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [ghosts.size]);
+
   // ── Deshacer y rehacer: cada estado guardado del lienzo es un paso ──
-  const hist = useRef({ stack: [JSON.stringify(fromFlow(initial.nodes, initial.edges, initialBoard.drawings ?? []))], at: 0 });
+  const hist = useRef({ stack: [JSON.stringify(fromFlow(initial.nodes, initial.edges, []))], at: 0 });
   const [, setHistTick] = useState(0);
   function record(json: string) {
     const h = hist.current;
@@ -754,6 +857,22 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     nodes?: Map<string, { x: number; y: number }>;
   } | null>(null);
   const draftRef = useRef<Drawing | null>(null);
+  // El trazo a medias, a los demás dispositivos mientras se dibuja.
+  const drafts = useMemo(() => draftSender(note.id), [note.id]);
+  const sentDraft = useRef<string | null>(null);
+  useEffect(() => {
+    if (draft) {
+      if (draft.kind === 'text') return;
+      sentDraft.current = draft.id;
+      drafts.update(draft);
+      return;
+    }
+    const id = sentDraft.current;
+    if (!id) return;
+    sentDraft.current = null;
+    if (drawingsRef.current.some((d) => d.id === id)) drafts.done();
+    else drafts.drop(id);
+  }, [draft, drafts]);
   const erasingRef = useRef<Set<string>>(new Set());
   // Dedos (o punteros) apoyados ahora, para mover y acercar con dos.
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -1374,6 +1493,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
           <DrawLayer
             drawings={drawings}
             draft={draft}
+            ghosts={ghosts.size ? [...ghosts.values()].map((g) => g.d) : undefined}
             selected={sel}
             many={many}
             erasing={erasing}

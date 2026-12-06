@@ -14,7 +14,9 @@ export type BoardNode =
 
 export type BoardEdge = { id: string; fromNode: string; toNode: string; label?: string; toEnd?: 'arrow' | 'none' };
 
-export type Board = { type: 'canvas'; nodes: BoardNode[]; edges: BoardEdge[]; drawings?: Drawing[] };
+// `drawings` solo va dentro al leer una nota pública: lo dibujado se guarda
+// aparte, trazo a trazo (ver strokes.ts), y el cuerpo solo dice si hay algo (`drawn`).
+export type Board = { type: 'canvas'; nodes: BoardNode[]; edges: BoardEdge[]; drawings?: Drawing[]; drawn?: boolean };
 
 export const emptyBoard = (): Board => ({ type: 'canvas', nodes: [], edges: [] });
 
@@ -24,7 +26,7 @@ export function parseBoard(bodyJson: string | null): Board {
     const v = JSON.parse(bodyJson) as Partial<Board>;
     if (v && v.type === 'canvas' && Array.isArray(v.nodes)) {
       const drawings = cleanDrawings(v.drawings);
-      return { type: 'canvas', nodes: v.nodes, edges: Array.isArray(v.edges) ? v.edges : [], ...(drawings.length ? { drawings } : {}) };
+      return { type: 'canvas', nodes: v.nodes, edges: Array.isArray(v.edges) ? v.edges : [], ...(drawings.length ? { drawings } : {}), ...(v.drawn === true ? { drawn: true } : {}) };
     }
   } catch {
     // Un cuerpo roto se abre vacío en vez de romper la hoja.

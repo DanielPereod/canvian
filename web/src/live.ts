@@ -6,22 +6,25 @@ import { CLIENT } from './api';
 // pestaña (el móvil corta las conexiones en segundo plano) o si el canal lleva
 // rato mudo (un proxy que lo retiene), se pide todo de nuevo por si acaso.
 
-export type LiveScope = 'canvas' | 'prefs' | 'profiles' | 'db' | 'nb';
+export type LiveScope = 'canvas' | 'prefs' | 'profiles' | 'db' | 'nb' | 'strokes' | 'draft';
+// Lo que acompaña a un aviso de trazos: de qué canvas, su versión y, del trazo
+// que alguien está dibujando ahora, el trazo (ver canvas/board/strokes.ts).
+export type LiveEvent = { scope: LiveScope; client: string | null; noteId?: string; rev?: number; stroke?: unknown };
 const ALL = ['canvas', 'prefs', 'profiles', 'db', 'nb'] as const;
 // El servidor late cada 15 s; tres latidos perdidos es que el canal no llega.
 const SILENCE = 45_000;
 const CHECK = 10_000;
 
-const listeners = new Set<(scope: LiveScope) => void>();
+const listeners = new Set<(scope: LiveScope, e?: LiveEvent) => void>();
 let source: EventSource | null = null;
 let seen = false;
 let heard = 0;
 let watch: ReturnType<typeof setInterval> | undefined;
 
-const tell = (scope: LiveScope) => {
-  for (const l of listeners) l(scope);
+const tell = (scope: LiveScope, e?: LiveEvent) => {
+  for (const l of listeners) l(scope, e);
 };
-const tellAll = () => ALL.forEach(tell);
+const tellAll = () => ALL.forEach((s) => tell(s));
 
 function connect() {
   source?.close();
@@ -38,8 +41,8 @@ function connect() {
   source.addEventListener('change', (e) => {
     heard = Date.now();
     try {
-      const { scope, client } = JSON.parse((e as MessageEvent).data) as { scope: LiveScope; client: string | null };
-      if (client !== CLIENT) tell(scope);
+      const ev = JSON.parse((e as MessageEvent).data) as LiveEvent;
+      if (ev.client !== CLIENT) tell(ev.scope, ev);
     } catch {
       // Un aviso ilegible no rompe nada: el siguiente lo arregla.
     }
@@ -64,7 +67,7 @@ function open() {
   }, CHECK);
 }
 
-export function onLive(l: (scope: LiveScope) => void) {
+export function onLive(l: (scope: LiveScope, e?: LiveEvent) => void) {
   listeners.add(l);
   open();
   return () => {

@@ -11,6 +11,8 @@ export type Typing = { id: string; x: number; y: number; text: string; color: Dr
 type LayerProps = {
   drawings: Drawing[];
   draft: Drawing | null;
+  // Lo que otros están dibujando ahora mismo en otro dispositivo.
+  ghosts?: Drawing[];
   selected: string | null;
   // Varios dibujos elegidos a la vez (con tarjetas o sin ellas).
   many?: Set<string>;
@@ -75,7 +77,7 @@ function SelectionBox({ id }: { id: string }) {
   );
 }
 
-export function DrawLayer({ drawings, draft, selected, many, erasing, typing, onShapeDown, onTextEdit, onTyping, onTypingDone, still }: LayerProps) {
+export function DrawLayer({ drawings, draft, ghosts, selected, many, erasing, typing, onShapeDown, onTextEdit, onTyping, onTypingDone, still }: LayerProps) {
   return (
     <>
       <svg className="draw-layer" width={1} height={1} aria-hidden>
@@ -84,6 +86,7 @@ export function DrawLayer({ drawings, draft, selected, many, erasing, typing, on
             <Shape key={d.id} d={d} faded={erasing.has(d.id)} onDown={still ? undefined : (e) => onShapeDown(e, d.id)} onEdit={still ? undefined : () => onTextEdit(d)} />
           ),
         )}
+        {ghosts?.map((d) => <Shape key={`ghost-${d.id}`} d={d} />)}
         {draft && <Shape d={draft} />}
         {selected && !typing && <SelectionBox id={selected} />}
         {[...(many ?? [])].map((id) => (
