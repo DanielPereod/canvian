@@ -376,3 +376,20 @@
 .sketch-trace { cursor: default; }
 .sketch-trace img { width: 44px; height: 32px; object-fit: cover; border-radius: 6px; flex: none; }
 .sketch-trace input[type='range'] { flex: 1; min-width: 0; accent-color: var(--accent); }
+
+/* La regla. */
+.ruler {
+  position: absolute; transform-origin: center; border-radius: 10px; touch-action: none; cursor: move;
+  background: color-mix(in oklab, var(--surface-2, var(--bg)) 72%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--text) 22%, transparent), 0 6px 18px rgb(0 0 0 / 0.12);
+  backdrop-filter: blur(2px);
+}
+.ruler svg { position: absolute; inset: 0; pointer-events: none; }
+.ruler line { stroke: color-mix(in oklab, var(--text) 45%, transparent); stroke-width: 1; }
+.ruler-angle {
+  position: absolute; left: 50%; top: 50%; translate: -50% -50%; padding: 2px 8px; border-radius: var(--radius-pill);
+  font-size: var(--text-xs, 12px); font-variant-numeric: tabular-nums; color: var(--text); background: var(--bg); pointer-events: none;
+}
+.ruler-end { position: absolute; top: 50%; width: 26px; height: 26px; margin-top: -13px; border-radius: 50%; border: 2px solid var(--accent); background: var(--bg); cursor: grab; }
+.ruler-end.is-a { left: 10px; }
+.ruler-end.is-b { right: 10px; }

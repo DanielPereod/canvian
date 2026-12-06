@@ -389,3 +389,51 @@ export function TracePanel({ traces, busy, onAdd, onChange, onClose }: TraceProp
     </div>
   );
 }
+
+// ── Regla: el lápiz que empieza junto a un borde lo sigue recto ──────
+
+export type Ruler = { cx: number; cy: number; angle: number; len: number };
+/** Medio ancho de la regla, en px de pantalla. */
+export const RULER_HALF = 30;
+/** A cuánto del borde (en px de pantalla) el trazo se pega a él. */
+export const RULER_SNAP = 26;
+
+export const RULER_ICON = icon(
+  <>
+    <path d="M3.5 15.5 15.5 3.5l5 5-12 12z" />
+    <path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2M14.5 4.5l1.5 1.5" />
+  </>,
+  18,
+);
+
+/** La regla, encima del lienzo: el cuerpo la mueve y los extremos la giran. */
+export function RulerGuide({ ruler }: { ruler: Ruler }) {
+  const [tx, ty, zoom] = useStore((s) => s.transform);
+  const x = ruler.cx * zoom + tx;
+  const y = ruler.cy * zoom + ty;
+  const w = ruler.len * zoom;
+  const deg = ((((ruler.angle * 180) / Math.PI) % 180) + 180) % 180;
+  // Rayitas cada 10 px del lienzo (cada 50, más largas), si caben.
+  const step = zoom * 10 >= 6 ? 10 : zoom * 50 >= 6 ? 50 : 250;
+  const ticks: number[] = [];
+  for (let v = 0; v <= ruler.len; v += step) ticks.push(v);
+  return (
+    <div className="ruler" data-h="ruler-move" style={{ left: x, top: y, width: w, height: RULER_HALF * 2, translate: `${-w / 2}px ${-RULER_HALF}px`, rotate: `${ruler.angle}rad` }}>
+      <svg width={w} height={RULER_HALF * 2} aria-hidden>
+        {ticks.map((v) => {
+          const big = v % (step * 5) === 0;
+          return <line key={v} x1={v * zoom} x2={v * zoom} y1={0} y2={big ? 12 : 6} />;
+        })}
+        {ticks.map((v) => {
+          const big = v % (step * 5) === 0;
+          return <line key={`b${v}`} x1={v * zoom} x2={v * zoom} y1={RULER_HALF * 2} y2={RULER_HALF * 2 - (big ? 12 : 6)} />;
+        })}
+      </svg>
+      <span className="ruler-angle" style={{ rotate: `${-ruler.angle}rad` }}>
+        {Math.round(deg * 10) / 10}°
+      </span>
+      <span className="ruler-end is-a" data-h="ruler-rotate-a" title={t('Girar (se queda en 0°, 15°, 30°, 45°…)')} />
+      <span className="ruler-end is-b" data-h="ruler-rotate-b" title={t('Girar (se queda en 0°, 15°, 30°, 45°…)')} />
+    </div>
+  );
+}

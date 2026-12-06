@@ -36,7 +36,7 @@ import { DrawBar, DrawLayer, type Typing } from './Draw';
 import { StrokeSync, draftSender } from './strokes';
 import { StrokeCanvas, type LiveInk } from './StrokeCanvas';
 import { StrokeIndex, colorReader, inkBox, paintInk } from './paint';
-import { LassoBox, LayersPanel, TraceBoxes, TraceLayer, TracePanel } from './SketchLayers';
+import { LassoBox, LayersPanel, RULER_HALF, RULER_SNAP, RulerGuide, TraceBoxes, TraceLayer, TracePanel, type Ruler } from './SketchLayers';
 import { SKETCH_COLORS, SKETCH_ICON, SketchTop, SketchTray, SketchWheel, loadSketch, saveSketch, slotStyle, type SketchPrefs } from './Sketch';
 import { onLive } from '../../live';
 import { BoardNav } from './BoardNav';
@@ -915,6 +915,35 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     setLayersOpenState(false);
   };
   const traces = meta.traces ?? [];
+  // La regla (solo en este dispositivo, no se guarda).
+  const [ruler, setRuler] = useState<Ruler | null>(null);
+  const rulerRef = useRef(ruler);
+  rulerRef.current = ruler;
+  const toggleRuler = () => {
+    if (ruler) return setRuler(null);
+    const r = host.current!.getBoundingClientRect();
+    const c = flow.screenToFlowPosition({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+    setRuler({ cx: c.x, cy: c.y, angle: 0, len: Math.min(900, r.width * 0.7) / flow.getZoom() });
+  };
+  /** El borde de la regla junto al que empieza un trazo (su distancia al centro, con signo), o null. */
+  const rulerEdgeAt = (p: { x: number; y: number }) => {
+    const rl = rulerRef.current;
+    if (!rl) return null;
+    const z = flow.getZoom();
+    const [ux, uy] = [Math.cos(rl.angle), Math.sin(rl.angle)];
+    const along = (p.x - rl.cx) * ux + (p.y - rl.cy) * uy;
+    const across = -(p.x - rl.cx) * uy + (p.y - rl.cy) * ux;
+    if (Math.abs(along) > rl.len / 2 + 40 / z) return null;
+    const edge = (Math.sign(across) || 1) * (RULER_HALF / z);
+    return Math.abs(across - edge) * z <= RULER_SNAP ? edge : null;
+  };
+  /** Un punto llevado al borde de la regla. */
+  const onRuler = (x: number, y: number, edge: number): [number, number] => {
+    const rl = rulerRef.current!;
+    const [ux, uy] = [Math.cos(rl.angle), Math.sin(rl.angle)];
+    const along = (x - rl.cx) * ux + (y - rl.cy) * uy;
+    return [rl.cx - uy * edge + ux * along, rl.cy + ux * edge + uy * along];
+  };
   const setTraces = (next: Trace[]) => setMeta((m) => ({ ...m, traces: next.length ? next : undefined }));
   const [traceBusy, setTraceBusy] = useState(false);
   const addTrace = (file: File) => {
@@ -1164,7 +1193,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   const typingRef = useRef<Typing | null>(null);
   const gesture = useRef<{
     pointer: number;
-    kind: 'draw' | 'erase' | 'cut' | 'move' | 'lasso' | 'xform' | 'trace';
+    kind: 'draw' | 'erase' | 'cut' | 'move' | 'lasso' | 'xform' | 'trace' | 'ruler';
     // El trazo se ha enderezado (ver straighten): una línea sigue al lápiz; lo cerrado, no.
     snapped?: 'line' | 'closed';
     // El lazo que se va dibujando (x, y, x, y…) y, al mover lo elegido, cómo.
@@ -1172,6 +1201,9 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     xf?: { h: 'move' | 'scale' | 'rotate'; box: { minX: number; minY: number; maxX: number; maxY: number } };
     // Al mover o escalar una imagen de calco: cuál y cómo estaba.
     tr?: { h: 'move' | 'scale'; orig: Trace };
+    // La regla que se mueve o gira, o el borde al que se pega el trazo.
+    rl?: { h: string; orig: Ruler };
+    edge?: number;
     start: { x: number; y: number };
     client: { x: number; y: number };
     orig?: Drawing;
@@ -1265,6 +1297,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     setLasso(new Set());
     setLayersOpen(false);
     setPicking(false);
+    setRuler(null);
     if (!on) setHideCards(false);
   };
 
@@ -1397,6 +1430,15 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
     if (tool === 'box') return onBoxDown(e);
     if (!drawing) return;
     const target = e.target as HTMLElement;
+    // La regla: arrastrarla la mueve; sus extremos, la giran.
+    const rulerH = sketch && ruler && !pointers.current.size ? target.closest<HTMLElement>('[data-h^="ruler"]')?.dataset.h : undefined;
+    if (rulerH && ruler && !(e.pointerType === 'mouse' && e.button !== 0)) {
+      e.stopPropagation();
+      e.preventDefault();
+      host.current!.setPointerCapture(e.pointerId);
+      gesture.current = { pointer: e.pointerId, kind: 'ruler', start: toFlowPoint(e), client: { x: e.clientX, y: e.clientY }, rl: { h: rulerH, orig: ruler } };
+      return;
+    }
     // Una imagen de calco sin fijar: arrastrarla la mueve; su esquina, la escala.
     const traceEl = sketch && !pointers.current.size ? target.closest<HTMLElement>('.trace-box') : null;
     const traceOrig = traceEl && traces.find((x) => x.id === traceEl.dataset.trace);
@@ -1533,14 +1575,17 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       if (l?.hidden) setLayers(layers.map((x) => (x.id === l.id ? { ...x, hidden: undefined } : x)));
     }
     commitTyping();
-    gesture.current = { ...base, kind: 'draw' };
+    // Junto a un borde de la regla, el trazo se pega a él.
+    const edge = sketch && tool === 'pen' ? rulerEdgeAt(p) : null;
+    if (edge !== null) [p.x, p.y] = onRuler(p.x, p.y, edge);
+    gesture.current = { ...base, kind: 'draw', ...(edge !== null ? { edge } : {}) };
     const d: Drawing =
       tool === 'pen'
         ? { id: ulid(), kind: 'pen', pts: [p.x, p.y, e.pointerType === 'pen' ? e.pressure : 0.5], ...(e.pointerType === 'pen' ? { pr: 1 as const } : {}), ...(sketch ? { ...slotStyle(sketchPrefs.slots[sketchPrefs.active]), ...layerTag() } : style) }
         : { id: ulid(), kind: tool as ShapeKind, x1: p.x, y1: p.y, x2: p.x, y2: p.y, seed: Math.floor(Math.random() * 2 ** 31), ...style, ...layerTag() };
     draftRef.current = d;
     setDraft(d);
-    if (sketch && d.kind === 'pen') armHold(e.clientX, e.clientY);
+    if (sketch && d.kind === 'pen' && edge === null) armHold(e.clientX, e.clientY);
   };
 
   // Elegir y arrastrar un dibujo con la flecha de seleccionar.
@@ -1621,6 +1666,20 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       lassoPath.current?.setAttribute('d', `M${poly.map((v) => v.toFixed(1)).join(' ')}Z`);
       return;
     }
+    if (g.kind === 'ruler') {
+      const p = toFlowPoint(e);
+      const o = g.rl!.orig;
+      if (g.rl!.h === 'ruler-move') setRuler({ ...o, cx: o.cx + p.x - g.start.x, cy: o.cy + p.y - g.start.y });
+      else {
+        // Girar alrededor del centro; cerca de un múltiplo de 15° se queda en él.
+        let a = Math.atan2(p.y - o.cy, p.x - o.cx) + (g.rl!.h === 'ruler-rotate-a' ? Math.PI : 0);
+        const step = Math.PI / 12;
+        const near = Math.round(a / step) * step;
+        if (e.shiftKey || Math.abs(a - near) < (2.5 * Math.PI) / 180) a = near;
+        setRuler({ ...o, angle: a });
+      }
+      return;
+    }
     if (g.kind === 'trace') {
       const p = toFlowPoint(e);
       const o = g.tr!.orig;
@@ -1694,6 +1753,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
       for (const ev of events.length ? events : [e.nativeEvent]) {
         const p = toFlowPoint(ev);
+        if (g.edge !== undefined) [p.x, p.y] = onRuler(p.x, p.y, g.edge);
         if (Math.hypot(p.x - pts[pts.length - 3], p.y - pts[pts.length - 2]) < 1.2 / zoom) continue;
         pts.push(p.x, p.y, d.pr ? ev.pressure : 0.5);
       }
@@ -1705,6 +1765,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       if (ahead.length) {
         const extra = ahead.flatMap((ev) => {
           const p = toFlowPoint(ev);
+          if (g.edge !== undefined) [p.x, p.y] = onRuler(p.x, p.y, g.edge);
           return [p.x, p.y, d.pr ? ev.pressure || pts[pts.length - 1] : 0.5];
         });
         liveInk.current?.draw({ ...next, pts: pts.concat(extra) });
@@ -1746,7 +1807,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       setLassoBusy(false);
       return;
     }
-    if (g.kind === 'trace') return;
+    if (g.kind === 'trace' || g.kind === 'ruler') return;
     if (g.kind === 'erase') {
       const gone = erasingRef.current;
       if (gone.size) setDrawings((ds) => ds.filter((d) => !gone.has(d.id)));
@@ -1777,6 +1838,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
       else if (sketch && !mod && !e.altKey && e.code === 'KeyB') pickTool('pen');
       else if (sketch && !mod && !e.altKey && e.code === 'KeyE') pickTool(e.shiftKey ? 'cut' : 'eraser');
       else if (sketch && !mod && !e.altKey && e.code === 'KeyL') pickTool('lasso');
+      else if (sketch && !mod && !e.altKey && e.code === 'KeyR') toggleRuler();
       else if (sketch && !mod && !e.altKey && e.code === 'KeyI') {
         if (!drawing) pickTool('pen');
         setPicking((v) => !v);
@@ -2159,6 +2221,8 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
             onLayers={() => setLayersOpen((o) => !o)}
             traceOpen={traceOpen}
             onTrace={() => setTraceOpen((o) => !o)}
+            ruler={!!ruler}
+            onRuler={toggleRuler}
             grid={meta.grid ?? 'dots'}
             onGrid={(g) => setMeta((m) => ({ ...m, grid: g === 'dots' ? undefined : g }))}
             onExport={drawings.length ? exportPng : undefined}
@@ -2166,6 +2230,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
           />
           {traceOpen && <TracePanel traces={traces} busy={traceBusy} onAdd={addTrace} onChange={setTraces} onClose={() => setTraceOpen(false)} />}
           {traceOpen && <TraceBoxes traces={traces} />}
+          {ruler && <RulerGuide ruler={ruler} />}
           {layersOpen && (
             <LayersPanel
               layers={layers}
