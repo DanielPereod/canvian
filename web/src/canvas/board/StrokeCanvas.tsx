@@ -24,6 +24,8 @@ type Props = {
   // aparece, ya guardado, en el de abajo.
   drafting: boolean;
   ghosts?: Drawing[];
+  /** Cambia cuando cambian las capas (su orden, cuáles se ven, su opacidad). */
+  layersKey?: string;
 };
 
 const DPR_MAX = 2.5;
@@ -35,7 +37,7 @@ const SNAP_MARGIN = 0.3;
 const SNAP_DPR = 1.5;
 const SETTLE_MS = 140;
 
-export const StrokeCanvas = forwardRef<LiveInk, Props>(function StrokeCanvas({ index, drawings, erasing, drafting, ghosts }, ref) {
+export const StrokeCanvas = forwardRef<LiveInk, Props>(function StrokeCanvas({ index, drawings, erasing, drafting, ghosts, layersKey }, ref) {
   const box = useRef<HTMLDivElement>(null);
   const base = useRef<HTMLCanvasElement>(null);
   const live = useRef<HTMLCanvasElement>(null);
@@ -68,7 +70,7 @@ export const StrokeCanvas = forwardRef<LiveInk, Props>(function StrokeCanvas({ i
     ctx.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, dpr * v.tx, dpr * v.ty);
     const t0 = performance.now();
     const seen = index.within({ minX: -v.tx / v.zoom, minY: -v.ty / v.zoom, maxX: (w - v.tx) / v.zoom, maxY: (h - v.ty) / v.zoom });
-    paintInk(ctx, seen, colorOf, v.zoom, state.current.erasing);
+    paintInk(ctx, seen, colorOf, v.zoom, state.current.erasing, index.alphaOf);
     cost.current = performance.now() - t0;
     // La foto para mover y acercar se hace al rato, cuando no se toca nada.
     if (snap.current) snap.current.valid = false;
@@ -107,7 +109,7 @@ export const StrokeCanvas = forwardRef<LiveInk, Props>(function StrokeCanvas({ i
       if (gen !== snapGen.current || state.current.draft) return;
       const t0 = performance.now();
       while (i < seen.length && performance.now() - t0 < 6) {
-        paintInk(ctx, seen.slice(i, i + 50), colorOf, v.zoom, erasing);
+        paintInk(ctx, seen.slice(i, i + 50), colorOf, v.zoom, erasing, index.alphaOf);
         i += 50;
       }
       if (i < seen.length) {
@@ -168,7 +170,7 @@ export const StrokeCanvas = forwardRef<LiveInk, Props>(function StrokeCanvas({ i
     const { ghosts, draft } = state.current;
     if (!ghosts?.length && !draft) return;
     ctx.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, dpr * v.tx, dpr * v.ty);
-    paintInk(ctx, [...(ghosts ?? []), ...(draft ? [draft] : [])], colorOf, v.zoom);
+    paintInk(ctx, [...(ghosts ?? []), ...(draft ? [draft] : [])], colorOf, v.zoom, undefined, index.alphaOf);
   };
 
   useImperativeHandle(ref, () => ({
@@ -222,28 +224,30 @@ export const StrokeCanvas = forwardRef<LiveInk, Props>(function StrokeCanvas({ i
 
   // Lo guardado: al cambiar algo o moverse la vista, antes de que se pinte la
   // página, para que los trazos no se queden un fotograma detrás de las tarjetas.
-  const painted = useRef<{ drawings: Drawing[]; erasing: Set<string> } | null>(null);
+  const painted = useRef<{ drawings: Drawing[]; erasing: Set<string>; layersKey?: string } | null>(null);
   useLayoutEffect(() => {
     const before = painted.current;
-    painted.current = { drawings, erasing };
+    painted.current = { drawings, erasing, layersKey };
     // Lo normal al dibujar: solo hay trazos nuevos al final. Se pintan encima
     // de lo que ya hay, sin repintar todo (con miles de trazos se nota).
-    const added =
-      before && before.erasing === erasing && !settleTimer.current && drawings.length > before.drawings.length && before.drawings.every((d, i) => drawings[i] === d)
+    let added =
+      before && before.erasing === erasing && before.layersKey === layersKey && !settleTimer.current && drawings.length > before.drawings.length && before.drawings.every((d, i) => drawings[i] === d)
         ? drawings.slice(before.drawings.length)
         : null;
+    // Solo si lo nuevo va en la capa de arriba (si no, quedaría encima de lo que tapa).
+    if (added && !added.every((d) => index.onTop(d))) added = null;
     const ctx = base.current?.getContext('2d');
     if (added && ctx) {
       const v = view.current;
       const { dpr } = size.current;
       ctx.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, dpr * v.tx, dpr * v.ty);
-      paintInk(ctx, added, colorOf, v.zoom);
+      paintInk(ctx, added.filter((d) => index.shows(d)), colorOf, v.zoom, undefined, index.alphaOf);
       const sn = snap.current;
       const sctx = sn?.valid ? sn.c.getContext('2d') : null;
       if (sn && sctx) {
         const { w, h } = size.current;
         sctx.setTransform(sn.dpr * sn.zoom, 0, 0, sn.dpr * sn.zoom, sn.dpr * (sn.tx + w * SNAP_MARGIN), sn.dpr * (sn.ty + h * SNAP_MARGIN));
-        paintInk(sctx, added, colorOf, sn.zoom);
+        paintInk(sctx, added.filter((d) => index.shows(d)), colorOf, sn.zoom, undefined, index.alphaOf);
       }
       return;
     }
@@ -251,7 +255,7 @@ export const StrokeCanvas = forwardRef<LiveInk, Props>(function StrokeCanvas({ i
     clearTimeout(settleTimer.current);
     settleTimer.current = undefined;
     paintBase();
-  }, [drawings, erasing]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [drawings, erasing, layersKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const first = useRef(true);
   useLayoutEffect(() => {
     if (first.current) {

@@ -1,5 +1,6 @@
 import RBush from 'rbush';
-import { drawingBox, drawingPaths, hitPath, inkOpacity, strokeDiameter, strokeWidth, type Drawing } from './draw';
+import { BASE_LAYER, type Layer } from './board';
+import { drawingBox, drawingPaths, hitPath, inkOpacity, lineWidthOf, strokeDiameter, type Drawing } from './draw';
 
 // Pintar lo dibujado en un <canvas> en vez de un elemento SVG por trazo: con
 // miles de trazos el SVG se arrastra al mover y acercar. Cada trazo guarda su
@@ -16,7 +17,7 @@ export function inkOf(d: Drawing): Ink {
   if (!ink) {
     const path = new Path2D();
     for (const p of drawingPaths(d)) path.addPath(new Path2D(p));
-    ink = { path, fill: d.kind === 'pen', width: d.kind === 'pen' ? 0 : strokeWidth(d.size) };
+    ink = { path, fill: d.kind === 'pen', width: d.kind === 'pen' || d.kind === 'text' ? 0 : lineWidthOf(d) };
     inks.set(d, ink);
   }
   return ink;
@@ -34,7 +35,7 @@ const hitOf = (d: Drawing) => {
 /** Lo que ocupa de verdad (con el grosor del trazo y el temblor de las formas). */
 export function inkBox(d: Drawing) {
   const b = drawingBox(d);
-  const pad = d.kind === 'pen' ? strokeDiameter(d) : d.kind === 'text' ? 0 : strokeWidth(d.size) * 2 + 4;
+  const pad = d.kind === 'pen' ? strokeDiameter(d) : d.kind === 'text' ? 0 : lineWidthOf(d) * 2 + 4;
   return { minX: b.x - pad, minY: b.y - pad, maxX: b.x + b.w + pad, maxY: b.y + b.h + pad };
 }
 
@@ -48,6 +49,37 @@ export class StrokeIndex {
   private tree = new RBush<Item>();
   private items = new Map<string, Item>();
   private order = new Map<string, number>();
+  // Las capas: su orden, cuáles no se ven, cuáles no se tocan y su opacidad.
+  private rank = new Map<string, number>([[BASE_LAYER, 0]]);
+  private first = BASE_LAYER;
+  private hidden = new Set<string>();
+  private locked = new Set<string>();
+  private alpha = new Map<string, number>();
+
+  setLayers(layers: Layer[]) {
+    this.rank = new Map(layers.map((l, i) => [l.id, i]));
+    this.first = layers[0]?.id ?? BASE_LAYER;
+    this.hidden = new Set(layers.filter((l) => l.hidden).map((l) => l.id));
+    this.locked = new Set(layers.filter((l) => l.locked).map((l) => l.id));
+    this.alpha = new Map(layers.filter((l) => l.opacity !== undefined).map((l) => [l.id, l.opacity!]));
+  }
+  /** La capa de un dibujo (una que ya no existe cuenta como la primera). */
+  layerOf(d: Drawing) {
+    return d.layer && this.rank.has(d.layer) ? d.layer : this.first;
+  }
+  shows(d: Drawing) {
+    return !this.hidden.has(this.layerOf(d));
+  }
+  touchable(d: Drawing) {
+    const l = this.layerOf(d);
+    return !this.hidden.has(l) && !this.locked.has(l);
+  }
+  /** Si va en la capa de más arriba (lo nuevo ahí se puede pintar encima de todo). */
+  onTop(d: Drawing) {
+    return this.rank.get(this.layerOf(d)) === this.rank.size - 1;
+  }
+  /** La opacidad de la capa de un dibujo. */
+  alphaOf = (d: Drawing) => this.alpha.get(this.layerOf(d)) ?? 1;
 
   update(list: Drawing[]) {
     const fresh: Item[] = [];
@@ -78,7 +110,8 @@ export class StrokeIndex {
     return this.tree
       .search(r)
       .map((i) => i.d)
-      .sort((a, b) => this.order.get(a.id)! - this.order.get(b.id)!);
+      .filter((d) => this.shows(d))
+      .sort((a, b) => this.rank.get(this.layerOf(a))! - this.rank.get(this.layerOf(b))! || this.order.get(a.id)! - this.order.get(b.id)!);
   }
 
   /** Lo que pasa a `tol` o menos de un punto del lienzo, lo de encima primero. */
@@ -87,7 +120,8 @@ export class StrokeIndex {
     if (!ctx) return [];
     const out: string[] = [];
     for (const d of this.within({ minX: x - tol, minY: y - tol, maxX: x + tol, maxY: y + tol }).reverse()) {
-      ctx.lineWidth = (d.kind === 'pen' ? strokeDiameter(d) : strokeWidth(d.size)) + tol * 2;
+      if (!this.touchable(d)) continue;
+      ctx.lineWidth = (d.kind === 'pen' ? strokeDiameter(d) : d.kind === 'text' ? 0 : lineWidthOf(d)) + tol * 2;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       if (ctx.isPointInStroke(hitOf(d), x, y)) out.push(d.id);
@@ -125,13 +159,13 @@ function grainOf(ctx: CanvasRenderingContext2D, color: string): CanvasPattern | 
 }
 
 /** Pinta trazos en un contexto ya puesto en coordenadas del lienzo. */
-export function paintInk(ctx: CanvasRenderingContext2D, list: Drawing[], colorOf: (d: Drawing) => string, zoom: number, faded?: Set<string>) {
+export function paintInk(ctx: CanvasRenderingContext2D, list: Drawing[], colorOf: (d: Drawing) => string, zoom: number, faded?: Set<string>, layerAlpha?: (d: Drawing) => number) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (const d of list) {
     if (d.kind === 'text') continue;
     const color = colorOf(d);
-    ctx.globalAlpha = (faded?.has(d.id) ? 0.2 : 1) * inkOpacity(d);
+    ctx.globalAlpha = (faded?.has(d.id) ? 0.2 : 1) * inkOpacity(d) * (layerAlpha?.(d) ?? 1);
     // Muy lejos, lo que no llega a un píxel es un punto.
     const b = inkBox(d);
     if ((b.maxX - b.minX) * zoom < 1 && (b.maxY - b.minY) * zoom < 1) {

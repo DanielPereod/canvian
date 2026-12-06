@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { DRAW_COLORS, DRAW_SIZES, drawPaint, drawingPaths, fontSize, hitPath, inkOpacity, penWidth, type DrawColor, type DrawSize, type Drawing, type Tool } from './draw';
+import { DRAW_COLORS, DRAW_SIZES, drawPaint, drawingPaths, fontSize, hitPath, inkOpacity, lineWidthOf, penWidth, type DrawColor, type DrawSize, type Drawing, type Tool } from './draw';
 import { ColorPick } from '../ColorPick';
 import { SKETCH_ICON } from './Sketch';
 import { t } from '../../i18n';
@@ -57,8 +57,8 @@ function Shape({ d, faded, onDown, onEdit }: { d: Drawing; faded?: boolean; onDo
     );
   }
   return (
-    <g className={cls} style={d.kind === 'pen' && inkOpacity(d) < 1 ? { ...paint.style, opacity: inkOpacity(d) } : paint.style} data-draw={d.id}>
-      {drawingPaths(d).map((p, i) => (d.kind === 'pen' ? <path key={i} d={p} className="draw-ink" /> : <path key={i} d={p} className="draw-line" />))}
+    <g className={cls} style={inkOpacity(d) < 1 ? { ...paint.style, opacity: inkOpacity(d) } : paint.style} data-draw={d.id}>
+      {drawingPaths(d).map((p, i) => (d.kind === 'pen' ? <path key={i} d={p} className="draw-ink" /> : <path key={i} d={p} className="draw-line" strokeWidth={lineWidthOf(d)} />))}
       {onDown && <path d={hitPath(d)} className="draw-hit nopan nodrag" data-draw-id={d.id} onPointerDown={onDown} />}
     </g>
   );
