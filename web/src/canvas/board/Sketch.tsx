@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { getStroke } from 'perfect-freehand';
 import { ColorPick } from '../ColorPick';
 import { t } from '../../i18n';
-import { BRUSHES, drawPaint, nearestSize, type Brush, type DrawColor, type Tool } from './draw';
+import { BRUSH_FEEL, BRUSHES, drawPaint, nearestSize, type Brush, type DrawColor, type Tool } from './draw';
 import type { Grid } from './board';
 import { EXPORT_ICON, GRID_ICON, GRID_NAME, LASSO_ICON, LAYERS_ICON, RULER_ICON, TRACE_ICON } from './SketchLayers';
 
@@ -24,7 +24,7 @@ const DEFAULT_SLOTS: Slot[] = [
   { brush: 'pencil', color: '#5b5b5b', w: 2, op: 0.9 },
   { brush: 'marker', color: '#d63c3c', w: 8, op: 1 },
   { brush: 'highlighter', color: '#f5c400', w: 22, op: 0.35 },
-  { brush: 'pen', color: '#2f6fd6', w: 3, op: 1 },
+  { brush: 'nib', color: 'ink', w: 10, op: 1 },
 ];
 
 const KEY = 'canvian:sketch';
@@ -71,6 +71,12 @@ const icon = (children: ReactNode, size = 18) => (
 );
 const BRUSH_ICON: Record<Brush, ReactNode> = {
   pen: <path d="M4.5 19.5l1-4.2L16 4.8l3.2 3.2L8.7 18.5zM14 6.8l3.2 3.2" />,
+  nib: (
+    <>
+      <path d="M5 19l2.2-6.6L15.5 4.1l4.4 4.4-8.3 8.3z" />
+      <path d="M5 19l4.6-4.6M11 11.5a1.2 1.2 0 1 0 1.7 1.7" />
+    </>
+  ),
   pencil: (
     <>
       <path d="M5 19l1.2-4.6L16.5 4.1a1.6 1.6 0 0 1 2.3 0l1.1 1.1a1.6 1.6 0 0 1 0 2.3L9.6 17.8z" />
@@ -91,7 +97,7 @@ const BRUSH_ICON: Record<Brush, ReactNode> = {
     </>
   ),
 };
-const BRUSH_NAME: Record<Brush, string> = { pen: 'Bolígrafo', pencil: 'Lápiz', marker: 'Rotulador', highlighter: 'Resaltador' };
+const BRUSH_NAME: Record<Brush, string> = { pen: 'Bolígrafo', nib: 'Pluma', pencil: 'Lápiz', marker: 'Rotulador', highlighter: 'Resaltador' };
 
 const ERASER = icon(<path d="M9 19.5h10M6 15.5l8.6-8.6a2 2 0 0 1 2.8 0l1.2 1.2a2 2 0 0 1 0 2.8L11 18.5H9z" />);
 const CUT = icon(
@@ -113,8 +119,7 @@ function Sample({ slot, width = 120, height = 36 }: { slot: Slot; width?: number
       const x = 10 + ((width - 20) * i) / 24;
       pts.push([x, height / 2 + Math.sin((i / 24) * Math.PI * 2) * (height / 2 - 4 - Math.min(slot.w, height / 2) / 2), 0.3 + 0.6 * Math.sin((i / 24) * Math.PI)]);
     }
-    const feel = slot.brush === 'marker' || slot.brush === 'highlighter' ? { thinning: 0 } : { thinning: slot.brush === 'pencil' ? 0.25 : 0.55 };
-    const o = getStroke(pts, { size: Math.min(slot.w, height - 6), ...feel, simulatePressure: false, last: true });
+    const o = getStroke(pts, { size: Math.min(slot.w, height - 6), ...BRUSH_FEEL[slot.brush], simulatePressure: false, last: true });
     return o.length ? 'M' + o.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join('L') + 'Z' : '';
   }, [slot.brush, slot.w, width, height]);
   const paint = drawPaint(slot.color);
@@ -203,7 +208,7 @@ export function SketchWheel({ prefs, canUndo, canRedo, onUndo, onRedo, onSlotCha
 
   // Arrastrar la rueda (por su borde) la lleva a la esquina más cercana.
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('button, .sketch-panel')) return;
+    if (!e.currentTarget.contains(e.target as Node) || (e.target as HTMLElement).closest('button, .sketch-panel')) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { x: e.clientX, y: e.clientY, moved: false };
@@ -311,7 +316,15 @@ function SketchPanel({ slot, recent, onChange, onRecent, picking, onPick }: Pane
             aria-checked={slot.brush === b}
             className={slot.brush === b ? 'is-on' : ''}
             title={t(BRUSH_NAME[b])}
-            onClick={() => set({ brush: b, ...(b === 'highlighter' && slot.brush !== 'highlighter' ? { op: 0.35, w: Math.max(slot.w, 14) } : {}), ...(slot.brush === 'highlighter' && b !== 'highlighter' ? { op: 1 } : {}) })}
+            onClick={() =>
+              set({
+                brush: b,
+                ...(b === 'highlighter' && slot.brush !== 'highlighter' ? { op: 0.35, w: Math.max(slot.w, 14) } : {}),
+                ...(slot.brush === 'highlighter' && b !== 'highlighter' ? { op: 1 } : {}),
+                // La pluma necesita cuerpo para que se note la presión.
+                ...(b === 'nib' && slot.brush !== 'nib' ? { w: Math.max(slot.w, 10) } : {}),
+              })
+            }
           >
             {icon(BRUSH_ICON[b])}
             <span>{t(BRUSH_NAME[b])}</span>

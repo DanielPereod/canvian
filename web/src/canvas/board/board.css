@@ -284,11 +284,11 @@
 
 /* El estilo del pincel. */
 .sketch-panel {
-  width: 248px; padding: 12px; border-radius: 16px; display: flex; flex-direction: column; gap: 10px;
+  width: 280px; max-width: calc(100vw - 20px); padding: 12px; border-radius: 16px; display: flex; flex-direction: column; gap: 10px;
   animation: fade var(--dur-fast) var(--ease-out) both; cursor: default;
 }
 .sketch-sample { display: block; align-self: center; }
-.sketch-brushes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.sketch-brushes { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; }
 .sketch-ui .sketch-brushes button { width: auto; height: auto; padding: 6px 2px; display: flex; flex-direction: column; gap: 3px; border-radius: 10px; font: inherit; font-size: 10.5px; }
 .sketch-range { display: grid; grid-template-columns: 62px 1fr 44px; align-items: center; gap: 8px; font-size: var(--text-xs, 12px); color: var(--text-muted); }
 .sketch-range input { width: 100%; accent-color: var(--accent); }

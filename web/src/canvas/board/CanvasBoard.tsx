@@ -1407,6 +1407,9 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
   };
 
   const onDrawDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // Lo que se abre fuera del lienzo (el selector de color, los menús) va en
+    // un portal: React le pasa sus toques, pero no son del lienzo.
+    if (!e.currentTarget.contains(e.target as HTMLElement)) return;
     if (drawing && !(e.target as HTMLElement).closest('.draw-ui, .sketch-ui')) tapDown(e);
     // Con la flecha o el recuadro, tocar un trazo lo elige y lo arrastra (los
     // trazos van pintados en el <canvas>, que no recibe toques).
@@ -2265,7 +2268,7 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
             prefs={sketchPrefs}
             tool={tool}
             onSlot={(i) => {
-              setSketchPrefs({ ...sketchPrefs, active: i });
+              setSketchPrefs({ ...sketchPrefsRef.current, active: i });
               pickTool('pen');
             }}
             onTool={pickTool}
@@ -2276,12 +2279,18 @@ function Inner({ note, rows, onSave, onOpenNote, onPickNote, onError }: Props) {
             canRedo={hist.current.at < hist.current.stack.length - 1 && sameSnap(hist.current.stack[hist.current.at], snapNow)}
             onUndo={undo}
             onRedo={redo}
+            // Con lo último guardado (no con lo de este render): elegir otro color
+            // cambia el pincel y apunta el color en los recientes, uno tras otro.
             onSlotChange={(slot) => {
-              setSketchPrefs({ ...sketchPrefs, slots: sketchPrefs.slots.map((x, i) => (i === sketchPrefs.active ? slot : x)) });
+              const prefs = sketchPrefsRef.current;
+              setSketchPrefs({ ...prefs, slots: prefs.slots.map((x, i) => (i === prefs.active ? slot : x)) });
               if (tool !== 'pen') pickTool('pen');
             }}
-            onCorner={(corner) => setSketchPrefs({ ...sketchPrefs, corner })}
-            onRecent={(c) => setSketchPrefs({ ...sketchPrefs, recent: [c, ...sketchPrefs.recent.filter((x) => x !== c)].slice(0, 6) })}
+            onCorner={(corner) => setSketchPrefs({ ...sketchPrefsRef.current, corner })}
+            onRecent={(c) => {
+              const prefs = sketchPrefsRef.current;
+              setSketchPrefs({ ...prefs, recent: [c, ...prefs.recent.filter((x) => x !== c)].slice(0, 6) });
+            }}
             picking={picking}
             onPick={() => {
               if (!drawing) pickTool('pen');
